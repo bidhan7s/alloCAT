@@ -86,6 +86,11 @@ The backend is a single FastAPI application organized into internal modules: Aut
 
 ### **1. User Authentication and Roles**
 
+**Associated User Stories:**
+
+- **Story 1:** As a student, I would like to register, sign in, and sign out so that I can securely access Allocat.
+- **Story 2:** As an administrator, I would like access to be controlled by the user role so that restricted actions and private information remain protected.
+
 The system will provide basic authentication for users and distinguish between student and administrator roles.
 
 Students will use authentication to access their reservations and campus resources. Administrators will eventually receive additional permissions for managing resources and reservations.
@@ -95,6 +100,10 @@ Students will use authentication to access their reservations and campus resourc
 ---
 
 ### **2. Virtual Resource Catalog**
+
+**Associated User Story:**
+
+- **Story 1:** As a student, I would like to browse simulated rooms and equipment so that I can discover resources available on campus.
 
 The system will provide a catalog containing simulated campus resources such as study rooms, music rooms, cameras, laptops, and other equipment.
 
@@ -108,6 +117,10 @@ The virtual resource catalog allows the team to develop and test the application
 
 ### **3. Resource Search and Filtering**
 
+**Associated User Story:**
+
+- **Story 1:** As a student, I would like to filter resources by category, capacity, features, and time so that I can find an option that meets my needs.
+
 Students will be able to browse and filter available resources according to characteristics such as resource category, capacity, equipment type, and availability.
 
 For example, a student may search for a study room appropriate for four people instead of manually examining every available room.
@@ -117,6 +130,10 @@ For example, a student may search for a study room appropriate for four people i
 ---
 
 ### **4. Basic Resource Reservation**
+
+**Associated User Story:**
+
+- **Story 1:** As a student, I would like to reserve a resource for a selected period so that I have reliable access when I need it.
 
 Students will be able to create a reservation for an available virtual resource during a selected time period.
 
@@ -129,6 +146,10 @@ The initial implementation will establish the foundation for later allocation, w
 ---
 
 ### **5. Virtual Campus Data Generation**
+
+**Associated User Story:**
+
+- **Story 1:** As a student, I would like to browse simulated rooms and equipment so that I can discover resources available on campus.
 
 The application will include test data representing virtual students, rooms, hardware equipment, and availability.
 
