@@ -1,0 +1,150 @@
+"""Create reservations and resource_allocations
+
+Revision ID: 0002_reservations_allocations
+Revises: 0001_baseline
+
+Autogenerate note: the exclusion constraint below is invisible to it; if a
+future autogenerate ever emits a drop for index/constraint
+'ex_resource_allocations_no_overlap', delete that line before merging.
+"""
+from typing import Sequence, Union
+
+import sqlalchemy as sa
+from alembic import op
+
+revision: str = "0002_reservations_allocations"
+down_revision: Union[str, Sequence[str], None] = "0001_baseline"
+branch_labels: Union[str, Sequence[str], None] = None
+depends_on: Union[str, Sequence[str], None] = None
+
+TIMESTAMPTZ = sa.DateTime(timezone=True)
+
+
+def upgrade() -> None:
+    op.execute("CREATE EXTENSION IF NOT EXISTS btree_gist")
+    # Shared touch trigger for tables with updated_at; CREATE OR REPLACE keeps
+    # this migration safe to run alongside others that define it.
+    op.execute(
+        """
+        CREATE OR REPLACE FUNCTION set_updated_at() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            NEW.updated_at := now();
+            RETURN NEW;
+        END $$;
+        """
+    )
+
+    op.create_table(
+        "reservations",
+        sa.Column("id", sa.BigInteger, sa.Identity(), primary_key=True),
+        sa.Column(
+            "user_id",
+            sa.BigInteger,
+            sa.ForeignKey("users.id", ondelete="RESTRICT", name="fk_reservations_user_id"),
+            nullable=False,
+        ),
+        sa.Column(
+            "resource_id",
+            sa.BigInteger,
+            sa.ForeignKey(
+                "resources.id", ondelete="RESTRICT", name="fk_reservations_resource_id"
+            ),
+            nullable=False,
+        ),
+        sa.Column("start_time", TIMESTAMPTZ, nullable=False),
+        sa.Column("end_time", TIMESTAMPTZ, nullable=False),
+        sa.Column("status", sa.String(20), nullable=False, server_default="CONFIRMED"),
+        sa.Column("checkin_deadline", TIMESTAMPTZ, nullable=True),
+        # FK + unique to offers(id) added by the Sprint-2 offers migration.
+        sa.Column("offer_id", sa.BigInteger, nullable=True),
+        sa.Column("cancelled_at", TIMESTAMPTZ, nullable=True),
+        sa.Column("no_show_at", TIMESTAMPTZ, nullable=True),
+        sa.Column("released_at", TIMESTAMPTZ, nullable=True),
+        sa.Column("completed_at", TIMESTAMPTZ, nullable=True),
+        sa.Column("created_at", TIMESTAMPTZ, nullable=False, server_default=sa.func.now()),
+        sa.Column("updated_at", TIMESTAMPTZ, nullable=False, server_default=sa.func.now()),
+        sa.CheckConstraint("end_time > start_time", name="ck_reservations_time_order"),
+        sa.CheckConstraint(
+            "status IN ('CONFIRMED', 'AWAITING_CHECKIN', 'ACTIVE', 'COMPLETED', "
+            "'CANCELLED', 'NO_SHOW', 'EXPIRED')",
+            name="ck_reservations_status",
+        ),
+    )
+    op.create_index("ix_reservations_resource_start", "reservations", ["resource_id", "start_time"])
+    op.create_index("ix_reservations_user_start", "reservations", ["user_id", "start_time"])
+    op.create_index(
+        "ix_reservations_checkin_deadline_pending",
+        "reservations",
+        ["checkin_deadline"],
+        postgresql_where=sa.text("status IN ('CONFIRMED', 'AWAITING_CHECKIN')"),
+    )
+    op.create_index(
+        "ix_reservations_user_no_show",
+        "reservations",
+        ["user_id", "no_show_at"],
+        postgresql_where=sa.text("no_show_at IS NOT NULL"),
+    )
+    op.execute(
+        """
+        CREATE TRIGGER trg_reservations_updated_at
+        BEFORE UPDATE ON reservations
+        FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+        """
+    )
+
+    op.create_table(
+        "resource_allocations",
+        sa.Column("id", sa.BigInteger, sa.Identity(), primary_key=True),
+        sa.Column(
+            "resource_id",
+            sa.BigInteger,
+            sa.ForeignKey(
+                "resources.id", ondelete="RESTRICT", name="fk_resource_allocations_resource_id"
+            ),
+            nullable=False,
+        ),
+        sa.Column("start_time", TIMESTAMPTZ, nullable=False),
+        sa.Column("end_time", TIMESTAMPTZ, nullable=False),
+        sa.Column(
+            "reservation_id",
+            sa.BigInteger,
+            sa.ForeignKey(
+                "reservations.id", ondelete="RESTRICT", name="fk_resource_allocations_reservation_id"
+            ),
+            nullable=True,
+            unique=True,
+        ),
+        # FK + unique to offers(id) added by the Sprint-2 offers migration.
+        sa.Column("offer_id", sa.BigInteger, nullable=True),
+        sa.Column("released_at", TIMESTAMPTZ, nullable=True),
+        sa.Column("created_at", TIMESTAMPTZ, nullable=False, server_default=sa.func.now()),
+        sa.CheckConstraint(
+            "end_time > start_time", name="ck_resource_allocations_time_order"
+        ),
+        sa.CheckConstraint(
+            "num_nonnulls(reservation_id, offer_id) = 1",
+            name="ck_resource_allocations_one_owner",
+        ),
+    )
+    # The constraint that makes double booking impossible; adjacent [start, end)
+    # intervals are allowed, released rows stop blocking.
+    op.execute(
+        """
+        ALTER TABLE resource_allocations
+        ADD CONSTRAINT ex_resource_allocations_no_overlap
+        EXCLUDE USING gist (
+            resource_id WITH =,
+            tstzrange(start_time, end_time, '[)') WITH &&
+        )
+        WHERE (released_at IS NULL);
+        """
+    )
+
+
+def downgrade() -> None:
+    op.drop_table("resource_allocations")
+    op.execute("DROP TRIGGER IF EXISTS trg_reservations_updated_at ON reservations")
+    op.drop_table("reservations")
+    op.execute("DROP FUNCTION IF EXISTS set_updated_at()")
+    # btree_gist is left installed: shared extension, other tables may use it.
