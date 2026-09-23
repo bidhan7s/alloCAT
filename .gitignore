@@ -62,7 +62,7 @@ coverage/
 postgres_data/
 
 # Local product requirements
-docs/PRD.md
+docs
 
 # Large media files
 *.mp4
