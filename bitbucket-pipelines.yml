@@ -1,0 +1,38 @@
+image: node:22
+
+definitions:
+  services:
+    postgres:
+      image: postgres:16
+      variables: { POSTGRES_DB: allocat, POSTGRES_USER: allocat, POSTGRES_PASSWORD: allocat_ci }
+  caches: { pip: ~/.cache/pip }
+
+pipelines:
+  default:
+    - step:
+        name: Frontend checks
+        caches: [node]
+        script:
+          - cd frontend
+          - npm ci
+          - npm run lint
+          - npm run typecheck
+          - npm run build
+    - step:
+        name: Backend lint and tests
+        image: python:3.12
+        caches: [pip]
+        script:
+          - pip install -r backend/requirements.lock
+          - cd backend
+          - ruff check .
+          - pytest
+    - step:
+        name: Alembic migration smoke check
+        image: python:3.12
+        services: [postgres]
+        caches: [pip]
+        script:
+          - pip install -r backend/requirements.lock
+          - export DATABASE_URL=postgresql+psycopg://allocat:allocat_ci@localhost:5432/allocat
+          - alembic upgrade head

@@ -11,7 +11,74 @@
 
 ---
 
-## **Description**
+## Shared foundation
+
+Allocat is a modular-monolith campus resource allocation platform. This repository contains the shared Sprint 1 foundation described by [PRD.md](./PRD.md); business features are intentionally left to the feature owners.
+
+### Stack and layout
+
+```text
+frontend/        React + TypeScript + Vite + Tailwind
+backend/         FastAPI modular monolith
+  app/core/       settings, database, and health endpoints
+  app/modules/    feature boundaries for Sprint 1 owners
+alembic/         migration environment (no business tables yet)
+docker-compose.yml
+bitbucket-pipelines.yml
+```
+
+## Reliable local setup
+
+Prerequisites: Docker Desktop with Compose, Node.js 22+, and Python 3.12+.
+
+1. Copy `.env.example` to `.env`, `frontend/.env.example` to `frontend/.env`, and `backend/.env.example` to `backend/.env`.
+2. Start the development stack:
+
+   ```powershell
+   docker compose up --build
+   ```
+
+   Open <http://localhost:5173>. The landing page calls the backend through Vite's `/api` proxy. The API is at <http://localhost:8000>, docs at <http://localhost:8000/docs>, liveness at <http://localhost:8000/health/live>, and database readiness at <http://localhost:8000/health/ready>.
+3. Stop it with `docker compose down`. To **delete local PostgreSQL data**, use `docker compose down -v`; this is destructive.
+4. Run checks:
+
+   ```powershell
+   docker compose run --rm frontend npm run lint
+   docker compose run --rm frontend npm run typecheck
+   docker compose run --rm frontend npm run build
+   docker compose run --rm backend ruff check .
+   docker compose run --rm backend pytest
+   docker compose run --rm backend alembic upgrade head
+   ```
+
+For local development without Docker, start PostgreSQL with `docker compose up db`, install frontend dependencies with `npm ci` in `frontend/`, install `backend/requirements.lock` in a Python 3.12 virtual environment, then run `uvicorn app.main:app --reload --app-dir backend`.
+
+## Contribution guide
+
+Create one branch per feature area, such as `feature/authentication` or `feature/reservations`, and open a Bitbucket pull request into `main`. Keep commits focused and require review before merging. Never commit `.env` files, credentials, build output, or database data.
+
+- Python uses Ruff, type hints, `snake_case`, and `/api/v1` for future feature routes.
+- TypeScript uses strict mode, ESLint, `camelCase`, and `PascalCase` React components.
+- JSON uses `camelCase`; HTTP errors use FastAPI's `{"detail": ...}` shape until the team agrees on the final contract.
+- Keep routers, services, and repositories separated inside each module.
+- `/health/live` must not require the database; `/health/ready` must check it.
+
+Only migrations that create an agreed business schema belong in `alembic/versions/`; this baseline intentionally has none. Announce affected tables before creating a revision. Never edit an applied revision. If parallel branches create revisions from the same parent, rebase one onto `main` and regenerate or merge heads before opening the PR. CI runs `alembic upgrade head` against PostgreSQL.
+
+Bring updates from `main` into a feature branch with:
+
+```powershell
+git fetch origin
+git rebase origin/main
+```
+
+Before feature implementation, agree on entity names, state vocabulary, endpoint paths, JSON shapes, authentication format, error shape, and migration ownership.
+
+## Current scope
+
+This baseline does not implement authentication, permissions, catalog data, filters, reservations, seed data, workers, or business tables. Those are Sprint 1 work areas.
+
+## Existing project description
 
 ### **Who are we working with?**
 

@@ -1,0 +1,1 @@
+"""Allocat backend application."""

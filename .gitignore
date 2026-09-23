@@ -40,6 +40,27 @@ Thumbs.db
 *.exe
 *.war
 
+# Environment files
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Python environments and tooling
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Frontend tooling
+.vite/
+coverage/
+
+# Local database data
+postgres_data/
+
 # Large media files
 *.mp4
 *.tiff
@@ -47,4 +68,3 @@ Thumbs.db
 *.flv
 *.mov
 *.wmv
-
