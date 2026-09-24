@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.core.config import settings
 from app.core.db import Base
 import app.models  # noqa: F401  (populate Base.metadata for autogenerate)
+from app.modules.users import models as _user_models  # noqa: F401
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
