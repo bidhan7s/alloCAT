@@ -1,0 +1,149 @@
+from datetime import UTC, datetime, timedelta
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query
+
+from app.modules.resources.catalog import (
+    KNOWN_CATEGORIES,
+    KNOWN_FEATURES,
+    ResourceFilters,
+    filter_resources,
+)
+
+router = APIRouter(prefix="/api/v1/resources", tags=["resources"])
+
+MIN_RESERVATION_DURATION = timedelta(minutes=15)
+SLOT_MINUTES = 15
+
+
+@router.get("/availability")
+def list_resource_availability(
+    category: Annotated[str | None, Query(min_length=1)] = None,
+    min_capacity: Annotated[int | None, Query(alias="minCapacity", ge=1)] = None,
+    features: Annotated[str | None, Query(min_length=1)] = None,
+    start_time: Annotated[datetime | None, Query(alias="startTime")] = None,
+    end_time: Annotated[datetime | None, Query(alias="endTime")] = None,
+    available_only: Annotated[bool | None, Query(alias="availableOnly")] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
+) -> dict[str, object]:
+    normalized_category = _normalize_category(category)
+    normalized_features = _normalize_features(features)
+    normalized_available_only = _normalize_time_range(
+        start_time=start_time,
+        end_time=end_time,
+        available_only=available_only,
+    )
+
+    filters = ResourceFilters(
+        category=normalized_category,
+        min_capacity=min_capacity,
+        features=tuple(normalized_features),
+        start_time=start_time,
+        end_time=end_time,
+        available_only=normalized_available_only,
+    )
+    items, pagination = filter_resources(filters, page=page, page_size=page_size)
+
+    return {
+        "items": [
+            {
+                "id": item.resource.id,
+                "name": item.resource.name,
+                "category": item.resource.category,
+                "capacity": item.resource.capacity,
+                "features": list(item.resource.features),
+                "location": item.resource.location,
+                "status": item.resource.status,
+                "isAvailable": item.is_available,
+                "nextAvailableTime": _datetime_to_json(item.next_available_time),
+            }
+            for item in items
+        ],
+        "filters": {
+            "category": normalized_category,
+            "minCapacity": min_capacity,
+            "features": normalized_features,
+            "startTime": _datetime_to_json(start_time),
+            "endTime": _datetime_to_json(end_time),
+            "availableOnly": normalized_available_only,
+        },
+        "pagination": {
+            "page": pagination.page,
+            "pageSize": pagination.page_size,
+            "totalItems": pagination.total_items,
+            "totalPages": pagination.total_pages,
+        },
+    }
+
+
+def _normalize_category(category: str | None) -> str | None:
+    if category is None:
+        return None
+    if not category.strip():
+        raise HTTPException(status_code=422, detail="category must not be empty")
+    if category not in KNOWN_CATEGORIES:
+        raise HTTPException(status_code=422, detail=f"Unknown resource category: {category}")
+    return category
+
+
+def _normalize_features(features: str | None) -> list[str]:
+    if features is None:
+        return []
+
+    normalized_features: list[str] = []
+    seen: set[str] = set()
+    for raw_feature in features.split(","):
+        feature = raw_feature.strip()
+        if not feature:
+            raise HTTPException(status_code=422, detail="features must not contain empty values")
+        if feature not in KNOWN_FEATURES:
+            raise HTTPException(status_code=422, detail=f"Unknown resource feature: {feature}")
+        if feature not in seen:
+            seen.add(feature)
+            normalized_features.append(feature)
+    return normalized_features
+
+
+def _normalize_time_range(
+    *,
+    start_time: datetime | None,
+    end_time: datetime | None,
+    available_only: bool | None,
+) -> bool | None:
+    if start_time is None and end_time is None:
+        return None
+    if start_time is None or end_time is None:
+        raise HTTPException(
+            status_code=422,
+            detail="startTime and endTime must both be provided for availability filtering",
+        )
+    if start_time.tzinfo is None or end_time.tzinfo is None:
+        raise HTTPException(
+            status_code=422,
+            detail="startTime and endTime must include a timezone",
+        )
+    if start_time >= end_time:
+        raise HTTPException(status_code=422, detail="startTime must be before endTime")
+    if start_time.astimezone(UTC) < datetime.now(UTC):
+        raise HTTPException(status_code=422, detail="startTime must not be in the past")
+    if end_time - start_time < MIN_RESERVATION_DURATION:
+        raise HTTPException(
+            status_code=422,
+            detail="reservation duration must be at least 15 minutes",
+        )
+    if not _on_slot_boundary(start_time) or not _on_slot_boundary(end_time):
+        raise HTTPException(
+            status_code=422,
+            detail="startTime and endTime must align to 15-minute increments",
+        )
+
+    return True if available_only is None else available_only
+
+
+def _on_slot_boundary(value: datetime) -> bool:
+    return value.minute % SLOT_MINUTES == 0 and value.second == 0 and value.microsecond == 0
+
+
+def _datetime_to_json(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
