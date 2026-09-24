@@ -13,12 +13,11 @@ from uuid import uuid4
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 import pytest
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.db import Base
 from app.modules.users.models import User
 
 
@@ -47,13 +46,13 @@ def migrated_database():
         )
 
     try:
-        migrate(["upgrade", "head"])
+        migrate(["upgrade", "0002_users"])
         yield engine
         migrate(["downgrade", "base"])
         with engine.connect() as connection:
             assert "users" not in inspect(connection).get_table_names()
             assert connection.scalar(text("SELECT to_regprocedure('set_users_updated_at()')")) is None
-        migrate(["upgrade", "head"])
+        migrate(["upgrade", "0002_users"])
         with engine.connect() as connection:
             assert "users" in inspect(connection).get_table_names()
     finally:
@@ -65,8 +64,18 @@ def migrated_database():
 
 def test_migration_matches_user_metadata(migrated_database):
     with migrated_database.connect() as connection:
-        context = MigrationContext.configure(connection, opts={"compare_server_default": True})
-        assert compare_metadata(context, Base.metadata) == []
+        context = MigrationContext.configure(
+            connection,
+            opts={
+                "compare_server_default": True,
+                "include_name": lambda name, type_, parent_names: (
+                    type_ != "table" or name == "users"
+                ),
+            },
+        )
+        metadata = MetaData()
+        User.__table__.to_metadata(metadata)
+        assert compare_metadata(context, metadata) == []
 
 
 def test_user_defaults_identity_and_timestamp_refresh(migrated_database):

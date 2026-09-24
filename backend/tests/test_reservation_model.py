@@ -1,8 +1,7 @@
 """SCRUM-38: prove the reservation schema at the database level.
 
-Runs the real Alembic migration against a scratch database on the local
-docker-compose Postgres. users/resources tables are minimal stubs standing in
-for SCRUM-13 / SCRUM-56, which own the real definitions.
+Runs the combined migrations in an isolated schema. SCRUM-13 provides real
+users; resources remains a test-only stub until SCRUM-56 supplies its table.
 """
 
 import os
@@ -11,30 +10,27 @@ import sys
 from collections.abc import Generator
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import BigInteger, Column, Connection, Engine, Table, create_engine, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.db import Base
+from app.modules.users.models import User  # noqa: F401  (register real users table)
 
-# Stub FK targets so ORM dependency ordering can resolve them in tests.
-Table(
-    "users", Base.metadata, Column("id", BigInteger, primary_key=True), extend_existing=True
-)
+# Stub only the missing SCRUM-56 FK target for ORM dependency ordering.
 Table(
     "resources", Base.metadata, Column("id", BigInteger, primary_key=True), extend_existing=True
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-PG_BASE = "postgresql+psycopg://allocat:allocat_dev_only@localhost:5432"
-TEST_DB = "allocat_scrum38_test"
-TEST_URL = f"{PG_BASE}/{TEST_DB}"
 
 
-def _alembic(*args: str) -> None:
-    env = {**os.environ, "DATABASE_URL": TEST_URL}
+def _alembic(database_url: str, *args: str) -> None:
+    env = {**os.environ, "DATABASE_URL": database_url}
     result = subprocess.run(
         [sys.executable, "-m", "alembic", "-c", "alembic.ini", *args],
         cwd=ROOT,
@@ -47,32 +43,34 @@ def _alembic(*args: str) -> None:
 
 @pytest.fixture(scope="module")
 def db() -> Generator[Engine]:
-    admin = create_engine(f"{PG_BASE}/allocat", isolation_level="AUTOCOMMIT")
-    with admin.connect() as conn:
-        conn.execute(text(f"DROP DATABASE IF EXISTS {TEST_DB} WITH (FORCE)"))
-        conn.execute(text(f"CREATE DATABASE {TEST_DB}"))
-    admin.dispose()
-
-    engine = create_engine(TEST_URL)
-    with engine.begin() as conn:  # stub parents for this migration's FKs
-        conn.execute(
-            text("CREATE TABLE users (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY)")
-        )
-        conn.execute(
-            text("CREATE TABLE resources (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY)")
-        )
-    _alembic("upgrade", "head")
-    yield engine
-    engine.dispose()
-
-    admin = create_engine(f"{PG_BASE}/allocat", isolation_level="AUTOCOMMIT")
-    with admin.connect() as conn:
-        conn.execute(text(f"DROP DATABASE IF EXISTS {TEST_DB} WITH (FORCE)"))
-    admin.dispose()
+    database_url = os.getenv("MIGRATION_TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("Set MIGRATION_TEST_DATABASE_URL to run PostgreSQL migration checks")
+    schema = f"test_reservations_{uuid4().hex}"
+    admin = create_engine(database_url)
+    with admin.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+    url = make_url(database_url).update_query_dict({"options": f"-csearch_path={schema}"})
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("CREATE TABLE resources "
+                              "(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY)"))
+        _alembic(url.render_as_string(hide_password=False), "upgrade", "head")
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()
 
 
 def _parent_ids(conn: Connection) -> tuple[int, int]:
-    user_id = conn.execute(text("INSERT INTO users DEFAULT VALUES RETURNING id")).scalar_one()
+    user_id = conn.execute(
+        text("INSERT INTO users (email, password_hash, name) "
+             "VALUES (:email, 'test-hash', 'Test User') RETURNING id"),
+        {"email": f"test-{uuid4().hex}@example.com"},
+    ).scalar_one()
     resource_id = conn.execute(
         text("INSERT INTO resources DEFAULT VALUES RETURNING id")
     ).scalar_one()
@@ -225,10 +223,11 @@ def test_allocation_requires_exactly_one_owner(db: Engine) -> None:
 
 
 def test_downgrade_returns_to_baseline(db: Engine) -> None:
-    _alembic("downgrade", "base")
+    _alembic(db.url.render_as_string(hide_password=False), "downgrade", "base")
     with db.connect() as conn:
         tables = conn.execute(
-            text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+            text("SELECT tablename FROM pg_tables WHERE schemaname = current_schema()")
         ).scalars().all()
     assert "reservations" not in tables
     assert "resource_allocations" not in tables
+    assert "users" not in tables
