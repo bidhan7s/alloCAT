@@ -1,11 +1,15 @@
-"""Create the resource catalog required by reservations.
+﻿"""Create resources according to the primary database schema.
 
 Revision ID: 0003_resource_catalog
 Revises: 0002_users
+
+Edited in place by request. Already-applied copies require a separate database
+update; upgrading to head does not rerun this revision.
 """
 
 from alembic import op
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import ARRAY
 
 revision = "0003_resource_catalog"
 down_revision = "0002_users"
@@ -13,94 +17,72 @@ branch_labels = None
 depends_on = None
 
 
-def _timestamps():
-    return [
+def upgrade() -> None:
+    # A CHECK cannot contain a subquery directly. Require lowercase, trimmed,
+    # nonempty feature names; reject null elements and multidimensional arrays.
+    op.execute("""
+        CREATE FUNCTION resource_features_valid(items text[]) RETURNS boolean
+        LANGUAGE sql IMMUTABLE STRICT AS $$
+            SELECT coalesce(array_ndims(items), 1) = 1 AND NOT EXISTS (
+                SELECT 1 FROM unnest(items) AS feature
+                WHERE feature IS NULL OR btrim(feature) = ''
+                   OR feature <> lower(btrim(feature))
+            );
+        $$;
+    """)
+    op.create_table(
+        "resources",
+        sa.Column("id", sa.BigInteger(), sa.Identity(always=True), primary_key=True),
+        sa.Column("name", sa.String(120), nullable=False),
+        sa.Column("kind", sa.String(20), nullable=False),
+        sa.Column("category", sa.String(40), nullable=False),
+        sa.Column("equipment_type", sa.String(40), nullable=True),
+        sa.Column("location", sa.String(120), nullable=False),
+        sa.Column("capacity", sa.Integer(), nullable=True),
+        sa.Column("features", ARRAY(sa.Text()), nullable=False,
+                  server_default=sa.text("'{}'::text[]")),
+        sa.Column("status", sa.String(20), nullable=False, server_default="ACTIVE"),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False,
                   server_default=sa.func.now()),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False,
                   server_default=sa.func.now()),
-    ]
-
-
-def upgrade() -> None:
-    op.create_table(
-        "categories",
-        sa.Column("id", sa.BigInteger(), sa.Identity(), primary_key=True),
-        sa.Column("slug", sa.String(80), nullable=False),
-        sa.Column("name", sa.String(100), nullable=False),
-        sa.Column("kind", sa.String(20), nullable=False),
-        *_timestamps(),
-        sa.UniqueConstraint("slug", name="uq_categories_slug"),
-        sa.UniqueConstraint("id", "kind", name="uq_categories_id_kind"),
-        sa.CheckConstraint("kind IN ('room', 'equipment')", name="ck_categories_kind"),
-    )
-    op.create_table(
-        "features",
-        sa.Column("id", sa.BigInteger(), sa.Identity(), primary_key=True),
-        sa.Column("slug", sa.String(80), nullable=False),
-        sa.Column("name", sa.String(100), nullable=False),
-        *_timestamps(),
-        sa.UniqueConstraint("slug", name="uq_features_slug"),
-    )
-    op.create_table(
-        "resources",
-        sa.Column("id", sa.BigInteger(), sa.Identity(), primary_key=True),
-        sa.Column("code", sa.String(30), nullable=False),
-        sa.Column("category_id", sa.BigInteger(), nullable=False),
-        sa.Column("kind", sa.String(20), nullable=False),
-        sa.Column("name", sa.String(150), nullable=False),
-        sa.Column("description", sa.Text(), nullable=True),
-        sa.Column("location", sa.String(200), nullable=False),
-        sa.Column("capacity", sa.Integer(), nullable=True),
-        sa.Column("operational_status", sa.String(30), nullable=False,
-                  server_default="operational"),
-        *_timestamps(),
-        sa.UniqueConstraint("code", name="uq_resources_code"),
-        sa.ForeignKeyConstraint(
-            ["category_id", "kind"], ["categories.id", "categories.kind"],
-            name="fk_resources_category_kind", ondelete="RESTRICT",
-        ),
-        sa.CheckConstraint("kind IN ('room', 'equipment')", name="ck_resources_kind"),
+        sa.CheckConstraint("btrim(name) <> ''", name="ck_resources_name_nonempty"),
+        sa.CheckConstraint("btrim(category) <> ''", name="ck_resources_category_nonempty"),
+        sa.CheckConstraint("btrim(location) <> ''", name="ck_resources_location_nonempty"),
+        sa.CheckConstraint("kind IN ('ROOM', 'EQUIPMENT')", name="ck_resources_kind"),
         sa.CheckConstraint(
-            "(kind = 'room' AND capacity IS NOT NULL AND capacity > 0) OR "
-            "(kind = 'equipment' AND capacity IS NULL)", name="ck_resources_capacity",
+            "(kind = 'ROOM' AND capacity IS NOT NULL AND capacity > 0) OR "
+            "(kind = 'EQUIPMENT' AND capacity IS NULL)", name="ck_resources_capacity",
         ),
         sa.CheckConstraint(
-            "operational_status IN ('operational', 'maintenance', 'out_of_service')",
-            name="ck_resources_operational_status",
+            "(kind = 'ROOM' AND equipment_type IS NULL) OR "
+            "(kind = 'EQUIPMENT' AND equipment_type IS NOT NULL "
+            "AND btrim(equipment_type) <> '')", name="ck_resources_equipment_type",
         ),
+        sa.CheckConstraint(
+            "status IN ('ACTIVE', 'DISABLED', 'MAINTENANCE', 'RETIRED')",
+            name="ck_resources_status",
+        ),
+        sa.CheckConstraint("resource_features_valid(features)", name="ck_resources_features"),
     )
-    op.create_index("ix_resources_category_status", "resources",
-                    ["category_id", "operational_status"])
-    op.create_index("ix_resources_name_id", "resources", ["name", "id"])
+    op.create_index("ix_resources_category_status", "resources", ["category", "status"])
+    op.create_index("ix_resources_equipment_type_status", "resources", ["equipment_type", "status"])
     op.create_index("ix_resources_room_capacity", "resources", ["capacity"],
-                    postgresql_where=sa.text("kind = 'room'"))
-    op.create_table(
-        "resource_features",
-        sa.Column("resource_id", sa.BigInteger(),
-                  sa.ForeignKey("resources.id", ondelete="CASCADE"), primary_key=True),
-        sa.Column("feature_id", sa.BigInteger(),
-                  sa.ForeignKey("features.id", ondelete="CASCADE"), primary_key=True),
-    )
-    op.create_index("ix_resource_features_feature_resource", "resource_features",
-                    ["feature_id", "resource_id"])
-    # Own the function independently of the reservation migration's trigger.
+                    postgresql_where=sa.text("kind = 'ROOM'"))
+    op.create_index("ix_resources_features", "resources", ["features"], postgresql_using="gin")
     op.execute("""
-        CREATE FUNCTION set_catalog_updated_at() RETURNS trigger
+        CREATE FUNCTION set_resources_updated_at() RETURNS trigger
         LANGUAGE plpgsql AS $$
         BEGIN
             NEW.updated_at := now();
             RETURN NEW;
         END $$;
     """)
-    for table in ("categories", "resources", "features"):
-        op.execute(f"CREATE TRIGGER trg_{table}_updated_at BEFORE UPDATE ON {table} "
-                   "FOR EACH ROW EXECUTE FUNCTION set_catalog_updated_at()")
+    op.execute("CREATE TRIGGER trg_resources_updated_at BEFORE UPDATE ON resources "
+               "FOR EACH ROW EXECUTE FUNCTION set_resources_updated_at()")
 
 
 def downgrade() -> None:
-    op.drop_table("resource_features")
     op.drop_table("resources")
-    op.drop_table("features")
-    op.drop_table("categories")
-    op.execute("DROP FUNCTION set_catalog_updated_at()")
+    op.execute("DROP FUNCTION set_resources_updated_at()")
+    op.execute("DROP FUNCTION resource_features_valid(text[])")

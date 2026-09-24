@@ -1,5 +1,10 @@
 # SCRUM-55: Resource and Category Design
 
+> Historical proposal: the implemented database contract now follows the primary
+> schema in `docs/database-schema (3).md`. See
+> [SCRUM-56 implementation notes](scrum-56-resource-migrations.md) for the current
+> resource fields and migration limitations. The proposal below is retained for context.
+
 **Jira:** [SCRUM-55 — Design resource/category schemas, catalog cards, and detail-page layouts](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-55)  
 **Parent story:** [SCRUM-50 — Browse simulated rooms and equipment](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-50)  
 **Status:** Design proposal for team review; no database or UI implementation is claimed.

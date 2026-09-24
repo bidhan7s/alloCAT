@@ -1,4 +1,4 @@
-"""Catalog constraints and full migration lifecycle on isolated PostgreSQL schemas."""
+﻿"""Resource contract and migration lifecycle checks on isolated PostgreSQL schemas."""
 
 import os
 from datetime import datetime, timezone
@@ -9,13 +9,11 @@ from alembic.migration import MigrationContext
 import pytest
 from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import Category, Feature, Resource, resource_features
+from app.models import Resource
 from test_reservation_model import _alembic
-
-TABLES = ("categories", "features", "resources", "resource_features")
 
 
 @pytest.fixture(scope="module")
@@ -33,16 +31,19 @@ def catalog_db():
     try:
         _alembic(migration_url, "upgrade", "head")
         yield engine
-        # Downgrade reservations alone: catalog triggers must remain usable.
         _alembic(migration_url, "downgrade", "0003_resource_catalog")
+        # Resource triggers must still work after reservation tables are removed.
         with engine.begin() as conn:
-            conn.execute(text("INSERT INTO features (slug, name) VALUES ('retained', 'Before')"))
-            conn.execute(text("UPDATE features SET name = 'After' WHERE slug = 'retained'"))
+            conn.execute(text("INSERT INTO resources (name, kind, category, location, capacity) "
+                              "VALUES ('Before', 'ROOM', 'study', 'Library', 4)"))
+            conn.execute(text("UPDATE resources SET name = 'After'"))
         _alembic(migration_url, "downgrade", "0002_users")
         with engine.connect() as conn:
-            assert not set(TABLES).intersection(inspect(conn).get_table_names())
+            assert "resources" not in inspect(conn).get_table_names()
             assert "users" in inspect(conn).get_table_names()
-            assert conn.scalar(text("SELECT to_regprocedure('set_catalog_updated_at()')")) is None
+            for signature in ("set_resources_updated_at()", "resource_features_valid(text[])"):
+                assert conn.scalar(text("SELECT to_regprocedure(:signature)"),
+                                   {"signature": signature}) is None
         _alembic(migration_url, "upgrade", "head")
         _alembic(migration_url, "downgrade", "base")
         _alembic(migration_url, "upgrade", "head")
@@ -53,157 +54,104 @@ def catalog_db():
         admin.dispose()
 
 
-def test_catalog_migration_matches_metadata(catalog_db):
-    metadata = MetaData()
-    for model in (Category, Feature, Resource):
-        model.__table__.to_metadata(metadata)
-    resource_features.to_metadata(metadata)
-    with catalog_db.connect() as conn:
-        context = MigrationContext.configure(conn, opts={
-            "compare_server_default": True,
-            "include_name": lambda name, type_, parents: type_ != "table" or name in TABLES,
-        })
-        assert compare_metadata(context, metadata) == []
-        indexes = {index["name"]: index for index in inspect(conn).get_indexes("resources")}
-        assert indexes["ix_resources_category_status"]["column_names"] == [
-            "category_id", "operational_status"
-        ]
-        assert "room" in indexes["ix_resources_room_capacity"]["dialect_options"][
-            "postgresql_where"
-        ]
-
-
 def _room(**changes):
-    values = dict(code=uuid4().hex[:30], name="Study room", kind="room",
-                  location="Library", capacity=4)
+    values = dict(name="Study room", kind="ROOM", category="study", location="Library", capacity=4)
     values.update(changes)
     return Resource(**values)
 
 
-def test_relationships_defaults_and_identity(catalog_db):
+def test_resource_migration_matches_metadata(catalog_db):
+    metadata = MetaData()
+    Resource.__table__.to_metadata(metadata)
+    with catalog_db.connect() as conn:
+        context = MigrationContext.configure(conn, opts={
+            "compare_server_default": True,
+            "include_name": lambda name, type_, parents: type_ != "table" or name == "resources",
+        })
+        assert compare_metadata(context, metadata) == []
+        inspector = inspect(conn)
+        columns = {column["name"]: column for column in inspector.get_columns("resources")}
+        assert set(columns) == {"id", "name", "kind", "category", "equipment_type", "location",
+                                "capacity", "features", "status", "created_at", "updated_at"}
+        assert columns["id"]["identity"]["always"] is True
+        assert columns["name"]["type"].length == columns["location"]["type"].length == 120
+        indexes = {index["name"]: index for index in inspector.get_indexes("resources")}
+        assert indexes["ix_resources_category_status"]["column_names"] == ["category", "status"]
+        assert indexes["ix_resources_equipment_type_status"]["column_names"] == [
+            "equipment_type", "status"
+        ]
+        assert indexes["ix_resources_features"]["dialect_options"]["postgresql_using"] == "gin"
+        assert "ROOM" in indexes["ix_resources_room_capacity"]["dialect_options"]["postgresql_where"]
+        assert not {"categories", "features", "resource_features"}.intersection(
+            inspector.get_table_names()
+        )
+        checks = {check["name"] for check in inspector.get_check_constraints("resources")}
+        assert checks == {constraint.name for constraint in Resource.__table__.constraints
+                          if constraint.__class__.__name__ == "CheckConstraint"}
+
+
+def test_defaults_and_mutable_feature_array(catalog_db):
     with Session(catalog_db) as session:
-        category = Category(slug=uuid4().hex, name="Study rooms", kind="room")
-        feature = Feature(slug=uuid4().hex, name="Whiteboard")
-        room = _room(category=category, features=[feature])
-        equipment = Resource(code=uuid4().hex[:30], name="Camera", kind="equipment",
-                             location="Desk", category=Category(
-                                 slug=uuid4().hex, name="Cameras", kind="equipment"))
+        room = _room()
+        equipment = Resource(name="Camera", kind="EQUIPMENT", category="cameras",
+                             equipment_type="camera", location="Desk", features=["tripod"])
         session.add_all([room, equipment])
         session.flush()
-        room_id = room.id
-        assert room_id > 0 and feature.id > 0 and category.id > 0
-        assert room.operational_status == "operational"
+        assert room.id > 0 and equipment.id > 0
+        assert room.status == "ACTIVE" and room.features == []
         assert room.created_at.tzinfo is not None
         assert equipment.capacity is None
-        session.expire_all()
-        loaded = session.get(Resource, room_id)
-        assert loaded.category.resources == [loaded]
-        assert loaded.features[0].resources == [loaded]
+        room.features.append("whiteboard")
+        session.flush()
+        session.expire(room)
+        assert room.features == ["whiteboard"]
         session.rollback()
 
 
-@pytest.mark.parametrize("table", ["categories", "resources", "features"])
-def test_timestamp_trigger_on_direct_sql(catalog_db, table):
+@pytest.mark.parametrize("status", ["ACTIVE", "DISABLED", "MAINTENANCE", "RETIRED"])
+def test_allowed_statuses(catalog_db, status):
     with Session(catalog_db) as session:
-        category = Category(slug=uuid4().hex, name="Rooms", kind="room")
-        row = {"categories": category,
-               "resources": _room(category=category),
-               "features": Feature(slug=uuid4().hex, name="Wi-Fi")}[table]
-        row.updated_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        session.add(_room(status=status))
+        session.flush()
+        session.rollback()
+
+
+def test_timestamp_trigger_on_direct_sql(catalog_db):
+    with Session(catalog_db) as session:
+        row = _room(updated_at=datetime(2000, 1, 1, tzinfo=timezone.utc))
         session.add(row)
         session.flush()
         created_at = row.created_at
-        session.execute(text(f"UPDATE {table} SET name = 'Changed' WHERE id = :id"),
-                        {"id": row.id})
+        session.execute(text("UPDATE resources SET name = 'Changed' WHERE id = :id"), {"id": row.id})
         session.refresh(row)
-        assert row.updated_at.year > 2000
-        assert row.created_at == created_at
+        assert row.updated_at.year > 2000 and row.created_at == created_at
         session.rollback()
 
 
-@pytest.mark.parametrize("changes, constraint", [
-    ({"capacity": None}, "ck_resources_capacity"),
-    ({"capacity": 0}, "ck_resources_capacity"),
-    ({"capacity": -1}, "ck_resources_capacity"),
-    ({"kind": "equipment", "capacity": 2}, "ck_resources_capacity"),
-    ({"kind": "equipment", "capacity": None}, "fk_resources_category_kind"),
-    # An unknown kind violates both checks; PostgreSQL checks capacity first.
-    ({"kind": "vehicle"}, "ck_resources_capacity"),
-    ({"operational_status": "available"}, "ck_resources_operational_status"),
-    ({"category_id": -1}, "fk_resources_category_kind"),
+@pytest.mark.parametrize("changes", [
+    {"capacity": None}, {"capacity": 0}, {"capacity": -1},
+    {"kind": "EQUIPMENT", "equipment_type": "camera", "capacity": 2},
+    {"kind": "EQUIPMENT", "capacity": None},
+    {"kind": "EQUIPMENT", "capacity": None, "equipment_type": " "},
+    {"equipment_type": "camera"}, {"kind": "room"}, {"kind": "vehicle"},
+    {"status": "active"}, {"status": "operational"}, {"status": "out_of_service"},
+    {"name": " "}, {"category": ""}, {"location": " "},
+    {"features": [None]}, {"features": ["Wi-Fi"]}, {"features": [" wi-fi "]},
+    {"features": [""]}, {"features": [["wi-fi"]]},
 ])
-def test_invalid_resources_rejected(catalog_db, changes, constraint):
+def test_invalid_resources_rejected(catalog_db, changes):
     with Session(catalog_db) as session:
-        category = Category(slug=uuid4().hex, name="Rooms", kind="room")
-        session.add(category)
-        session.flush()
-        fields = dict(category_id=category.id)
-        fields.update(changes)
-        session.add(_room(**fields))
-        with pytest.raises(IntegrityError) as error:
+        session.add(_room(**changes))
+        with pytest.raises(IntegrityError):
             session.flush()
-        assert error.value.orig.diag.constraint_name == constraint
         session.rollback()
 
 
-@pytest.mark.parametrize("model, field, constraint", [
-    (Category, "slug", "uq_categories_slug"),
-    (Feature, "slug", "uq_features_slug"),
-    (Resource, "code", "uq_resources_code"),
-])
-def test_unique_catalog_keys(catalog_db, model, field, constraint):
-    with Session(catalog_db) as session:
-        if model is Resource:
-            category = Category(slug=uuid4().hex, name="Rooms", kind="room")
-            rows = [_room(category=category), _room(category=category)]
-        else:
-            fields = dict(name="Label", slug=uuid4().hex)
-            if model is Category:
-                fields["kind"] = "room"
-            rows = [model(**fields), model(**fields)]
-        setattr(rows[1], field, getattr(rows[0], field))
-        session.add_all(rows)
-        with pytest.raises(IntegrityError) as error:
-            session.flush()
-        assert error.value.orig.diag.constraint_name == constraint
-        session.rollback()
-
-
-def test_category_delete_and_kind_update_restricted(catalog_db):
-    with Session(catalog_db) as session:
-        room = _room(category=Category(slug=uuid4().hex, name="Rooms", kind="room"))
-        session.add(room)
-        session.flush()
-        for statement in ("DELETE FROM categories WHERE id = :id",
-                          "UPDATE categories SET kind = 'equipment' WHERE id = :id"):
-            with pytest.raises(IntegrityError), session.begin_nested():
-                session.execute(text(statement), {"id": room.category_id})
-        session.rollback()
-
-
-def test_feature_links_constraints_and_cleanup(catalog_db):
-    with Session(catalog_db) as session:
-        room = _room(category=Category(slug=uuid4().hex, name="Rooms", kind="room"),
-                     features=[Feature(slug=uuid4().hex, name="Whiteboard")])
-        session.add(room)
-        session.flush()
-        feature_id = room.features[0].id
-        for resource_id, linked_feature_id in ((room.id, feature_id), (-1, feature_id),
-                                               (room.id, -1)):
-            with pytest.raises(IntegrityError), session.begin_nested():
-                session.execute(resource_features.insert().values(
-                    resource_id=resource_id, feature_id=linked_feature_id))
-        session.execute(text("DELETE FROM resources WHERE id = :id"), {"id": room.id})
-        assert session.execute(resource_features.select()).first() is None
-        assert session.get(Feature, feature_id) is not None
-        session.rollback()
-
-
-@pytest.mark.parametrize("column", ["code", "category_id", "kind", "name", "location",
-                                    "operational_status", "created_at"])
+@pytest.mark.parametrize("column", ["name", "kind", "category", "location", "features",
+                                    "status", "created_at"])
 def test_required_resource_columns(catalog_db, column):
     with Session(catalog_db) as session:
-        room = _room(category=Category(slug=uuid4().hex, name="Rooms", kind="room"))
+        room = _room()
         session.add(room)
         session.flush()
         with pytest.raises(IntegrityError):
@@ -212,23 +160,18 @@ def test_required_resource_columns(catalog_db, column):
         session.rollback()
 
 
-def test_invalid_category_kind(catalog_db):
+@pytest.mark.parametrize("column, length", [("name", 120), ("location", 120), ("category", 40)])
+def test_string_length_limits(catalog_db, column, length):
     with Session(catalog_db) as session:
-        session.add(Category(slug=uuid4().hex, name="Invalid", kind="vehicle"))
-        with pytest.raises(IntegrityError) as error:
+        session.add(_room(**{column: "x" * (length + 1)}))
+        with pytest.raises(DBAPIError):
             session.flush()
-        assert error.value.orig.diag.constraint_name == "ck_categories_kind"
         session.rollback()
 
 
-def test_deleting_feature_only_removes_links(catalog_db):
+def test_identity_cannot_be_supplied(catalog_db):
     with Session(catalog_db) as session:
-        room = _room(category=Category(slug=uuid4().hex, name="Rooms", kind="room"),
-                     features=[Feature(slug=uuid4().hex, name="Whiteboard")])
-        session.add(room)
-        session.flush()
-        session.execute(text("DELETE FROM features WHERE id = :id"),
-                        {"id": room.features[0].id})
-        assert session.execute(resource_features.select()).first() is None
-        assert session.get(Resource, room.id) is not None
+        session.add(_room(id=100000))
+        with pytest.raises(DBAPIError):
+            session.flush()
         session.rollback()
