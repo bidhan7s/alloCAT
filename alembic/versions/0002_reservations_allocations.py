@@ -1,7 +1,7 @@
 """Create reservations and resource_allocations
 
 Revision ID: 0002_reservations_allocations
-Revises: 0002_users
+Revises: 0003_resource_catalog
 
 Autogenerate note: the exclusion constraint below is invisible to it; if a
 future autogenerate ever emits a drop for index/constraint
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0002_reservations_allocations"
-down_revision: Union[str, Sequence[str], None] = "0002_users"
+down_revision: Union[str, Sequence[str], None] = "0003_resource_catalog"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

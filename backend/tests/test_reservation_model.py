@@ -1,7 +1,6 @@
 """SCRUM-38: prove the reservation schema at the database level.
 
-Runs the combined migrations in an isolated schema. SCRUM-13 provides real
-users; resources remains a test-only stub until SCRUM-56 supplies its table.
+Runs the combined user, resource, and reservation migrations in an isolated schema.
 """
 
 import os
@@ -13,18 +12,12 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import BigInteger, Column, Connection, Engine, Table, create_engine, text
+from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.db import Base
 from app.modules.users.models import User  # noqa: F401  (register real users table)
-
-# Stub only the missing SCRUM-56 FK target for ORM dependency ordering.
-Table(
-    "resources", Base.metadata, Column("id", BigInteger, primary_key=True), extend_existing=True
-)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -53,9 +46,6 @@ def db() -> Generator[Engine]:
     url = make_url(database_url).update_query_dict({"options": f"-csearch_path={schema}"})
     engine = create_engine(url)
     try:
-        with engine.begin() as conn:
-            conn.execute(text("CREATE TABLE resources "
-                              "(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY)"))
         _alembic(url.render_as_string(hide_password=False), "upgrade", "head")
         yield engine
     finally:
@@ -71,10 +61,20 @@ def _parent_ids(conn: Connection) -> tuple[int, int]:
              "VALUES (:email, 'test-hash', 'Test User') RETURNING id"),
         {"email": f"test-{uuid4().hex}@example.com"},
     ).scalar_one()
-    resource_id = conn.execute(
-        text("INSERT INTO resources DEFAULT VALUES RETURNING id")
-    ).scalar_one()
+    resource_id = _resource_id(conn)
     return user_id, resource_id
+
+
+def _resource_id(conn: Connection) -> int:
+    category_id = conn.execute(
+        text("INSERT INTO categories (slug, name, kind) VALUES (:slug, 'Rooms', 'room') "
+             "RETURNING id"), {"slug": uuid4().hex},
+    ).scalar_one()
+    return conn.execute(
+        text("INSERT INTO resources (code, category_id, kind, name, location, capacity) "
+             "VALUES (:code, :category, 'room', 'Study room', 'Library', 4) RETURNING id"),
+        {"code": uuid4().hex[:30], "category": category_id},
+    ).scalar_one()
 
 
 def _reserve(conn: Connection, user_id: int, resource_id: int, start: str, end: str) -> int:
@@ -167,9 +167,7 @@ def test_adjacent_intervals_allowed(db: Engine) -> None:
 def test_overlap_on_different_resource_allowed(db: Engine) -> None:
     with db.begin() as conn:
         user_id, resource_id = _parent_ids(conn)
-        other_resource = conn.execute(
-            text("INSERT INTO resources DEFAULT VALUES RETURNING id")
-        ).scalar_one()
+        other_resource = _resource_id(conn)
         rid1 = _reserve(conn, user_id, resource_id, "2030-02-01 10:00+00", "2030-02-01 11:00+00")
         rid2 = _reserve(conn, user_id, other_resource, "2030-02-01 10:00+00", "2030-02-01 11:00+00")
         _allocate(conn, resource_id, "2030-02-01 10:00+00", "2030-02-01 11:00+00", rid1)
@@ -231,3 +229,5 @@ def test_downgrade_returns_to_baseline(db: Engine) -> None:
     assert "reservations" not in tables
     assert "resource_allocations" not in tables
     assert "users" not in tables
+    assert "resources" not in tables
+    _alembic(db.url.render_as_string(hide_password=False), "upgrade", "head")
