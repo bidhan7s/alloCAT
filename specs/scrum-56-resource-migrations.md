@@ -1,7 +1,7 @@
 ﻿# SCRUM-56: Resource models and migrations
 
 The implemented resource contract follows the primary schema in the local
-`docs/database-schema (3).md`, superseding the resource-table proposal in
+`docs/database-schema.md`, superseding the resource-table proposal in
 `specs/scrum-55-resource-category-design.md`.
 
 ## Resource contract

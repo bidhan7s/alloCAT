@@ -1,4 +1,4 @@
-﻿"""Resource inventory contract from docs/database-schema (3).md."""
+﻿"""Resource inventory contract from the local docs/database-schema.md."""
 
 from datetime import datetime
 
