@@ -16,8 +16,10 @@ services:
     build: ./backend
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-allocat}:${POSTGRES_PASSWORD:-allocat_dev_only}@db:5432/${POSTGRES_DB:-allocat}
+      JWT_SECRET: ${JWT_SECRET:-}
+      PYTHONPATH: /app
       CORS_ORIGINS: '["http://localhost:5173","http://127.0.0.1:5173"]'
-    volumes: [./backend:/app]
+    volumes: [./backend:/app, ./alembic:/app/alembic, ./alembic.ini:/app/alembic.ini]
     ports: ["${BACKEND_PORT:-8000}:8000"]
     depends_on:
       db: { condition: service_healthy }

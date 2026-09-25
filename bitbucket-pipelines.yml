@@ -24,6 +24,7 @@ pipelines:
         caches: [pip]
         script:
           - pip install -r backend/requirements.lock
+          - export JWT_SECRET=$(python -c 'import secrets; print(secrets.token_urlsafe(48))')
           - cd backend
           - ruff check .
           - pytest

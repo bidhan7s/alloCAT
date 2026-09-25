@@ -22,7 +22,7 @@ frontend/        React + TypeScript + Vite + Tailwind
 backend/         FastAPI modular monolith
   app/core/       settings, database, and health endpoints
   app/modules/    feature boundaries for Sprint 1 owners
-alembic/         migration environment (no business tables yet)
+alembic/         versioned users, resources, and reservations schema changes
 docker-compose.yml
 bitbucket-pipelines.yml
 ```
@@ -31,14 +31,14 @@ bitbucket-pipelines.yml
 
 Prerequisites: Docker Desktop with Compose, Node.js 22+, and Python 3.12+.
 
-1. Copy `.env.example` to `.env`, `frontend/.env.example` to `frontend/.env`, and `backend/.env.example` to `backend/.env`.
+1. Copy `.env.example` to `.env`, `frontend/.env.example` to `frontend/.env`, and `backend/.env.example` to `backend/.env`. Generate a random signing secret with `python -c "import secrets; print(secrets.token_urlsafe(48))"`, then set `JWT_SECRET` to that value in the root `.env`. Set it in `backend/.env` too if running the backend outside Docker. Do not commit either `.env` file.
 2. Start the development stack:
 
    ```powershell
    docker compose up --build
    ```
 
-   Open <http://localhost:5173>. The landing page calls the backend through Vite's `/api` proxy. The API is at <http://localhost:8000>, docs at <http://localhost:8000/docs>, liveness at <http://localhost:8000/health/live>, and database readiness at <http://localhost:8000/health/ready>.
+   Open <http://localhost:5173>. The landing page calls the backend through Vite's `/api` proxy. The API is at <http://localhost:8000>, docs at <http://localhost:8000/docs>, liveness at <http://localhost:8000/health/live>, and database readiness at <http://localhost:8000/health/ready>. Run `docker compose run --rm backend alembic upgrade head` once for a new database and again whenever new migrations arrive.
 3. Stop it with `docker compose down`. To **delete local PostgreSQL data**, use `docker compose down -v`; this is destructive.
 4. Run checks:
 
@@ -53,9 +53,17 @@ Prerequisites: Docker Desktop with Compose, Node.js 22+, and Python 3.12+.
 
 For local development without Docker, start PostgreSQL with `docker compose up db`, install frontend dependencies with `npm ci` in `frontend/`, install `backend/requirements.lock` in a Python 3.12 virtual environment, then run `uvicorn app.main:app --reload --app-dir backend`.
 
+### Backend authentication
+
+Set `JWT_SECRET` to a random value of at least 32 bytes before starting the API. A missing or short value prevents the backend from starting. The value belongs only in local environment files or deployment secrets, never in source code or the React bundle.
+
+The backend exposes JSON endpoints `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, and protected `GET /api/v1/users/me`. Public registration creates `student` accounts only. Login returns a 30-minute bearer JWT, and `/me` loads the current active user from PostgreSQL. The response contains a decimal-string ID and never contains a password hash. The request/error shapes are specified in `specs/authentication-design.md`.
+
+Protected backend routes can import `get_current_user` or `CurrentUser` from `app.modules.auth.dependencies`. This dependency returns the current active SQLAlchemy `User`, including the database role for SCRUM-48's role checks. Missing/invalid authentication returns `401`; role-based `403` checks belong in the shared permissions dependency.
+
 ## Contribution guide
 
-Create one branch per feature area, such as `feature/authentication` or `feature/reservations`, and open a Bitbucket pull request into `main`. Keep commits focused and require review before merging. Never commit `.env` files, credentials, build output, or database data.
+Create one branch per feature area and keep commits focused. For Sprint 1, the team reviews and tests combined work, then fast-forwards working code to `main`; it does not use pull requests. Prefer rebase when a feature branch needs newer prerequisite work. Never commit `.env` files, credentials, build output, or database data.
 
 - Python uses Ruff, type hints, `snake_case`, and `/api/v1` for future feature routes.
 - TypeScript uses strict mode, ESLint, `camelCase`, and `PascalCase` React components.
@@ -63,7 +71,7 @@ Create one branch per feature area, such as `feature/authentication` or `feature
 - Keep routers, services, and repositories separated inside each module.
 - `/health/live` must not require the database; `/health/ready` must check it.
 
-Only migrations that create an agreed business schema belong in `alembic/versions/`; this baseline intentionally has none. Announce affected tables before creating a revision. Never edit an applied revision. If parallel branches create revisions from the same parent, rebase one onto `main` and regenerate or merge heads before opening the PR. CI runs `alembic upgrade head` against PostgreSQL.
+Only migrations that create an agreed business schema belong in `alembic/versions/`. Announce affected tables before creating a revision. Never edit a revision that has run on a shared database. If parallel branches create revisions from the same parent, coordinate the migration order before moving combined code to `main`. CI runs `alembic upgrade head` against PostgreSQL.
 
 Bring updates from `main` into a feature branch with:
 
@@ -76,7 +84,7 @@ Before feature implementation, agree on entity names, state vocabulary, endpoint
 
 ## Current scope
 
-This baseline does not implement authentication, permissions, catalog data, filters, reservations, seed data, workers, or business tables. Those are Sprint 1 work areas.
+The shared main line has user, resource, reservation, and allocation database models. The SCRUM-14 branch adds backend registration, login, JWT authentication, and current-user lookup. React authentication screens, shared role checks, catalog and booking APIs, seed data, and workers are separate Sprint 1 or later work areas.
 
 ## Existing project description
 
