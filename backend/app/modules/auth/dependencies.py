@@ -1,5 +1,7 @@
 """Reusable signed-in user dependency for protected FastAPI routes."""
 
+from collections.abc import Callable
+from enum import StrEnum
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -46,3 +48,25 @@ def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+class Role(StrEnum):
+    STUDENT = "student"
+    ADMINISTRATOR = "administrator"
+
+
+def require_roles(*allowed_roles: Role) -> Callable[..., User]:
+    """Return the active database user only when their current role is allowed."""
+    if not allowed_roles:
+        raise ValueError("require_roles needs at least one role")
+
+    def check_role(user: CurrentUser) -> User:
+        if user.role not in allowed_roles:
+            raise auth_error(403, "FORBIDDEN", "You do not have permission to perform this action.")
+        return user
+
+    return check_role
+
+
+require_administrator = require_roles(Role.ADMINISTRATOR)
+require_student = require_roles(Role.STUDENT)
