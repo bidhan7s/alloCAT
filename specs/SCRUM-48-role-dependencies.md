@@ -24,6 +24,24 @@ own-account routes when they land. Resource creation (SCRUM-49) should use
 registration, and login public. Own-record endpoints must also compare the
 resource owner with `User.id`; `require_roles` checks roles only.
 
+## Check against the local PRD and database schema
+
+The local-only `docs/PRD.md` requires two human roles, server-side administrator
+checks, `403` for students using administrator endpoints, and protection against
+access to another student's private reservations (S1-01 and section 15). The
+local-only `docs/database-schema.md` defines `users.role` as `student` or
+`administrator` and `users.status` as `ACTIVE` or `SUSPENDED`. SCRUM-14 loads an
+active user from the database on each protected request, and these role checks
+use that loaded role. No private reservation endpoint exists yet, so ownership
+enforcement remains for its implementing task.
+
+There is a policy difference to resolve before attaching `require_student` to
+booking: `specs/reservation-rules.md` limits booking to students, while
+`specs/permissions-matrix.md` allows administrators to book for their own
+accounts under the same rules. The PRD describes student booking but does not
+settle that administrator case. The generic `require_roles` helper supports
+either decision without trusting a client-provided role.
+
 ## Rebase and merge risks
 
 - The local SCRUM-48 branch was fast-forwarded to `origin/main` at `d8e03a2` on
