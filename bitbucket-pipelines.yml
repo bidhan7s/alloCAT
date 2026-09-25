@@ -24,6 +24,7 @@ pipelines:
         caches: [pip]
         script:
           - pip install -r backend/requirements.lock
+          - export JWT_SECRET=$(python -c 'import secrets; print(secrets.token_urlsafe(48))')
           - cd backend
           - ruff check .
           - pytest
@@ -35,6 +36,7 @@ pipelines:
         script:
           - pip install -r backend/requirements.lock
           - export DATABASE_URL=postgresql+psycopg://allocat:allocat_ci@localhost:5432/allocat
+          - export JWT_SECRET=$(python -c 'import secrets; print(secrets.token_urlsafe(48))')
           - alembic upgrade head
           - cd backend
           - MIGRATION_TEST_DATABASE_URL="$DATABASE_URL" pytest
