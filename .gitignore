@@ -62,7 +62,8 @@ coverage/
 postgres_data/
 
 # Local product requirements
-docs
+docs/*
+!docs/SCRUM-48-role-dependencies.md
 
 # Large media files
 *.mp4
