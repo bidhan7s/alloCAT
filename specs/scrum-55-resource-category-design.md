@@ -1,7 +1,7 @@
 # SCRUM-55: Resource and Category Design
 
 > Historical proposal: the implemented database contract now follows the primary
-> schema in `docs/database-schema (3).md`. See
+> schema in `docs/database-schema.md`. See
 > [SCRUM-56 implementation notes](scrum-56-resource-migrations.md) for the current
 > resource fields and migration limitations. The proposal below is retained for context.
 
