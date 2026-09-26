@@ -1,1 +1,1 @@
-"""Resource catalog and filtering module."""
+"""Resource catalog, filtering, and administrator creation."""
