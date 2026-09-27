@@ -38,7 +38,15 @@ Prerequisites: Docker Desktop with Compose, Node.js 22+, and Python 3.12+.
    docker compose up --build
    ```
 
-   Open <http://localhost:5173>. The landing page calls the backend through Vite's `/api` proxy. The API is at <http://localhost:8000>, docs at <http://localhost:8000/docs>, liveness at <http://localhost:8000/health/live>, and database readiness at <http://localhost:8000/health/ready>. Run `docker compose run --rm backend alembic upgrade head` once for a new database and again whenever new migrations arrive.
+   Open <http://localhost:5173>. The landing page calls the backend through Vite's `/api` proxy. The API is at <http://localhost:8000>, docs at <http://localhost:8000/docs>, liveness at <http://localhost:8000/health/live>, and database readiness at <http://localhost:8000/health/ready>.
+   In another terminal, initialize the database and populate the demo catalog:
+
+   ```powershell
+   docker compose run --rm backend alembic upgrade head
+   docker compose run --rm backend python -m app.seed
+   ```
+
+   Repeat these commands when migrations or demo fixtures change. Already-applied older versions of the edited resource migrations need the schema conversion described in `specs/scrum-56-resource-migrations.md`; an upgrade alone does not repair them.
 3. Stop it with `docker compose down`. To **delete local PostgreSQL data**, use `docker compose down -v`; this is destructive.
 4. Run checks:
 
@@ -52,6 +60,22 @@ Prerequisites: Docker Desktop with Compose, Node.js 22+, and Python 3.12+.
    ```
 
 For local development without Docker, start PostgreSQL with `docker compose up db`, install frontend dependencies with `npm ci` in `frontend/`, install `backend/requirements.lock` in a Python 3.12 virtual environment, then run `uvicorn app.main:app --reload --app-dir backend`.
+
+### Repeatable demo data (SCRUM-57)
+
+For a native Python setup, run `python -m alembic upgrade head` from the repository root, then `python -m app.seed` from `backend/` before using the application.
+
+The seed command creates 20 students, two administrators, and 30 resources across six categories: individual study, group study, meeting rooms, laptops, projectors, and cameras. Categories are stored in `resources.category`, following the implemented schema. Rooms have capacity; equipment has an equipment type and no capacity. Each category includes active, maintenance, disabled, and retired examples. Availability remains derived by the booking system; this task seeds accounts and catalog data only.
+
+- Student login: `demo.student01@example.com` (through `demo.student20@example.com`).
+- Administrator login: `demo.administrator01@example.com` or `demo.administrator02@example.com`.
+- Local demo password for all seeded accounts: `Allocat demo password 2026!`.
+
+Faker is pinned and uses seed `57` by default, giving developers the same fictional names and resource details. Use `python -m app.seed --seed 123` for another repeatable variant. IDs, timestamps, and salted Argon2id hashes are database-specific; repeatability applies to fixture content. The command accepts only `APP_ENV=development` (default) or `test` and is intended for disposable local development environments.
+
+The `demo.*@example.com` addresses listed above and `Demo <resource label> NN` names are reserved fixture keys. Rerunning restores their fixture fields and demo passwords while preserving IDs and references, including reservations. Unrelated rows are untouched. Changing the random seed updates the same fixtures rather than adding another set. All writes commit together; failures roll back the entire run. Concurrent seed commands serialize through a PostgreSQL transaction lock. Duplicate existing resource names matching a fixture cause a rollback rather than choosing an arbitrary record. Do not rename fixture keys if you want reruns to recognize those records.
+
+Verify with `python -m pytest -c backend/pyproject.toml backend/tests -q` from the root. Set `MIGRATION_TEST_DATABASE_URL` to a local PostgreSQL URL to run the integration checks in temporary schemas; without it, database checks are skipped.
 
 ### Backend authentication
 
