@@ -1,13 +1,19 @@
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
 
+from app.core.config import settings
+from app.core.db import get_db
+from app.modules.auth.dependencies import CurrentUser
 from app.modules.resources.catalog import (
-    KNOWN_CATEGORIES,
-    KNOWN_FEATURES,
     ResourceFilters,
     filter_resources,
+    known_categories,
+    known_features,
+    load_catalog_resources,
+    unavailable_resource_ids,
 )
 
 router = APIRouter(prefix="/api/v1/resources", tags=["resources"])
@@ -18,6 +24,8 @@ SLOT_MINUTES = 15
 
 @router.get("/availability")
 def list_resource_availability(
+    _user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
     category: Annotated[str | None, Query(min_length=1)] = None,
     min_capacity: Annotated[int | None, Query(alias="minCapacity", ge=1)] = None,
     features: Annotated[str | None, Query(min_length=1)] = None,
@@ -27,13 +35,14 @@ def list_resource_availability(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
 ) -> dict[str, object]:
-    normalized_category = _normalize_category(category)
-    normalized_features = _normalize_features(features)
     normalized_available_only = _normalize_time_range(
         start_time=start_time,
         end_time=end_time,
         available_only=available_only,
     )
+    resources = load_catalog_resources(db)
+    normalized_category = _normalize_category(category, known_categories(resources))
+    normalized_features = _normalize_features(features, known_features(resources))
 
     filters = ResourceFilters(
         category=normalized_category,
@@ -43,7 +52,18 @@ def list_resource_availability(
         end_time=end_time,
         available_only=normalized_available_only,
     )
-    items, pagination = filter_resources(filters, page=page, page_size=page_size)
+    unavailable_ids = (
+        unavailable_resource_ids(db, start_time=start_time, end_time=end_time)
+        if start_time is not None and end_time is not None
+        else frozenset()
+    )
+    items, pagination = filter_resources(
+        filters,
+        page=page,
+        page_size=page_size,
+        resources=resources,
+        unavailable_ids=unavailable_ids,
+    )
 
     return {
         "items": [
@@ -77,17 +97,19 @@ def list_resource_availability(
     }
 
 
-def _normalize_category(category: str | None) -> str | None:
+def _normalize_category(
+    category: str | None, valid_categories: frozenset[str]
+) -> str | None:
     if category is None:
         return None
     if not category.strip():
         raise HTTPException(status_code=422, detail="category must not be empty")
-    if category not in KNOWN_CATEGORIES:
+    if category not in valid_categories:
         raise HTTPException(status_code=422, detail=f"Unknown resource category: {category}")
     return category
 
 
-def _normalize_features(features: str | None) -> list[str]:
+def _normalize_features(features: str | None, valid_features: frozenset[str]) -> list[str]:
     if features is None:
         return []
 
@@ -97,7 +119,7 @@ def _normalize_features(features: str | None) -> list[str]:
         feature = raw_feature.strip()
         if not feature:
             raise HTTPException(status_code=422, detail="features must not contain empty values")
-        if feature not in KNOWN_FEATURES:
+        if feature not in valid_features:
             raise HTTPException(status_code=422, detail=f"Unknown resource feature: {feature}")
         if feature not in seen:
             seen.add(feature)
@@ -118,19 +140,34 @@ def _normalize_time_range(
             status_code=422,
             detail="startTime and endTime must both be provided for availability filtering",
         )
-    if start_time.tzinfo is None or end_time.tzinfo is None:
+    if start_time.utcoffset() is None or end_time.utcoffset() is None:
         raise HTTPException(
             status_code=422,
             detail="startTime and endTime must include a timezone",
         )
     if start_time >= end_time:
         raise HTTPException(status_code=422, detail="startTime must be before endTime")
-    if start_time.astimezone(UTC) < datetime.now(UTC):
+    now = datetime.now(UTC)
+    if start_time.astimezone(UTC) < now:
         raise HTTPException(status_code=422, detail="startTime must not be in the past")
-    if end_time - start_time < MIN_RESERVATION_DURATION:
+    duration = end_time - start_time
+    if duration < MIN_RESERVATION_DURATION:
         raise HTTPException(
             status_code=422,
             detail="reservation duration must be at least 15 minutes",
+        )
+    if duration > timedelta(minutes=settings.reservation_max_duration_minutes):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "reservation duration must not exceed "
+                f"{settings.reservation_max_duration_minutes} minutes"
+            ),
+        )
+    if start_time.astimezone(UTC) > now + timedelta(days=settings.reservation_advance_days):
+        raise HTTPException(
+            status_code=422,
+            detail=f"startTime must be within {settings.reservation_advance_days} days",
         )
     if not _on_slot_boundary(start_time) or not _on_slot_boundary(end_time):
         raise HTTPException(

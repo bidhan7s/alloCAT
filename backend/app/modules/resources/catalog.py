@@ -1,6 +1,12 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from math import ceil
+
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from app.models import Resource
 
 
 ACTIVE_STATUS = "active"
@@ -14,7 +20,7 @@ class CatalogResource:
     capacity: int | None
     features: tuple[str, ...]
     location: str
-    status: str = ACTIVE_STATUS
+    status: str
 
 
 @dataclass(frozen=True)
@@ -46,76 +52,49 @@ class ResourceResult:
     next_available_time: datetime | None = None
 
 
-RESOURCE_CATALOG: tuple[CatalogResource, ...] = (
-    CatalogResource(
-        id="res_001",
-        name="Group Study Room 202",
-        category="study_room",
-        capacity=6,
-        features=("whiteboard", "projector", "wheelchair_accessible", "quiet"),
-        location="Demo Campus Library, Floor 2",
-    ),
-    CatalogResource(
-        id="res_002",
-        name="Group Study Room 203",
-        category="study_room",
-        capacity=4,
-        features=("whiteboard", "quiet"),
-        location="Demo Campus Library, Floor 2",
-    ),
-    CatalogResource(
-        id="res_003",
-        name="Large Meeting Room 110",
-        category="meeting_room",
-        capacity=12,
-        features=("projector", "video_conferencing", "hdmi", "wheelchair_accessible"),
-        location="Student Center, Floor 1",
-    ),
-    CatalogResource(
-        id="res_004",
-        name="Music Practice Room 3",
-        category="music_room",
-        capacity=2,
-        features=("piano", "soundproof", "quiet"),
-        location="Fine Arts Building, Floor 1",
-    ),
-    CatalogResource(
-        id="res_005",
-        name="Laptop Cart Laptop 01",
-        category="laptop",
-        capacity=None,
-        features=("hdmi", "usb_c", "webcam"),
-        location="Library Equipment Desk",
-    ),
-    CatalogResource(
-        id="res_006",
-        name="Canon Camera Kit 01",
-        category="camera",
-        capacity=None,
-        features=("tripod", "sd_card", "carrying_case"),
-        location="Media Lab Equipment Desk",
-    ),
-    CatalogResource(
-        id="res_007",
-        name="VR Headset Kit 01",
-        category="vr_equipment",
-        capacity=None,
-        features=("controllers", "carrying_case", "usb_c"),
-        location="Innovation Lab",
-    ),
-    CatalogResource(
-        id="res_008",
-        name="Study Room Maintenance Placeholder",
-        category="study_room",
-        capacity=8,
-        features=("whiteboard", "projector"),
-        location="Demo Campus Library, Floor 3",
-        status="maintenance",
-    ),
-)
+def load_catalog_resources(db: Session) -> tuple[CatalogResource, ...]:
+    resources = db.scalars(select(Resource).order_by(Resource.id)).all()
+    return tuple(
+        CatalogResource(
+            id=str(resource.id),
+            name=resource.name,
+            category=resource.category,
+            capacity=resource.capacity,
+            features=tuple(resource.features),
+            location=resource.location,
+            status=resource.status.lower(),
+        )
+        for resource in resources
+    )
 
-KNOWN_CATEGORIES = frozenset(resource.category for resource in RESOURCE_CATALOG)
-KNOWN_FEATURES = frozenset(feature for resource in RESOURCE_CATALOG for feature in resource.features)
+
+def known_categories(resources: Sequence[CatalogResource]) -> frozenset[str]:
+    return frozenset(resource.category for resource in resources)
+
+
+def known_features(resources: Sequence[CatalogResource]) -> frozenset[str]:
+    return frozenset(feature for resource in resources for feature in resource.features)
+
+
+def unavailable_resource_ids(
+    db: Session, *, start_time: datetime, end_time: datetime
+) -> frozenset[str]:
+    """Return resources claimed by an unreleased overlapping allocation.
+
+    The strict comparisons implement half-open intervals: an allocation ending
+    at the requested start, or starting at the requested end, remains adjacent
+    and does not block the request.
+    """
+    resource_ids = db.execute(
+        text(
+            "SELECT DISTINCT resource_id FROM resource_allocations "
+            "WHERE released_at IS NULL "
+            "AND start_time < :requested_end "
+            "AND end_time > :requested_start"
+        ),
+        {"requested_start": start_time, "requested_end": end_time},
+    ).scalars()
+    return frozenset(str(resource_id) for resource_id in resource_ids)
 
 
 def filter_resources(
@@ -123,10 +102,14 @@ def filter_resources(
     *,
     page: int,
     page_size: int,
-    resources: tuple[CatalogResource, ...] = RESOURCE_CATALOG,
+    resources: Sequence[CatalogResource],
+    unavailable_ids: frozenset[str] = frozenset(),
 ) -> tuple[list[ResourceResult], Pagination]:
     results = [
-        ResourceResult(resource=resource, is_available=_availability_for(resource, filters))
+        ResourceResult(
+            resource=resource,
+            is_available=_availability_for(resource, filters, unavailable_ids),
+        )
         for resource in resources
         if _matches_resource(resource, filters)
     ]
@@ -161,13 +144,14 @@ def _matches_resource(resource: CatalogResource, filters: ResourceFilters) -> bo
     return True
 
 
-def _availability_for(resource: CatalogResource, filters: ResourceFilters) -> bool | None:
+def _availability_for(
+    resource: CatalogResource,
+    filters: ResourceFilters,
+    unavailable_ids: frozenset[str],
+) -> bool | None:
     if not filters.has_time_range:
         return None
-
-    # Placeholder until the reservation module lands. The catalog already filters out
-    # non-active resources; SCRUM reservation work should replace this with overlap checks.
-    return resource.status == ACTIVE_STATUS
+    return resource.id not in unavailable_ids
 
 
 def _sort_key(result: ResourceResult) -> tuple[int, str, int, int, str, str]:
