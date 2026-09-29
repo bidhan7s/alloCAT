@@ -61,6 +61,14 @@ The backend exposes JSON endpoints `POST /api/v1/auth/register`, `POST /api/v1/a
 
 Protected backend routes can import `get_current_user` or `CurrentUser` from `app.modules.auth.dependencies`. This dependency returns the current active SQLAlchemy `User`, including the database role for SCRUM-48's role checks. Missing/invalid authentication returns `401`; role-based `403` checks belong in the shared permissions dependency.
 
+### React authentication and first administrator
+
+The frontend now includes registration, login, shared authentication state, and
+sign-out. Sessions stay in React memory and end on reload or token expiration.
+See [SCRUM-15 setup and integration notes](specs/scrum-15-authentication-ui.md)
+for the protected-request helper, checks, and manual first-admin seed command.
+Public registration always creates students.
+
 ## Contribution guide
 
 Create one branch per feature area and keep commits focused. For Sprint 1, the team reviews and tests combined work, then fast-forwards working code to `main`; it does not use pull requests. Prefer rebase when a feature branch needs newer prerequisite work. Never commit `.env` files, credentials, build output, or database data.
@@ -84,7 +92,11 @@ Before feature implementation, agree on entity names, state vocabulary, endpoint
 
 ## Current scope
 
-The shared main line has user, resource, reservation, and allocation database models. The SCRUM-14 branch adds backend registration, login, JWT authentication, and current-user lookup. React authentication screens, shared role checks, catalog and booking APIs, seed data, and workers are separate Sprint 1 or later work areas.
+This branch includes user, resource, reservation, and allocation database models;
+backend registration, login, JWT authentication, current-user lookup, shared role
+checks, resource availability filtering, and reservation creation. SCRUM-15 adds
+React authentication screens and context plus a manual first-admin setup command.
+Catalog/booking UI, general simulated seed data, and workers remain separate work.
 
 ## Existing project description
 
