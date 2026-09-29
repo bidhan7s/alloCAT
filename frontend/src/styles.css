@@ -129,7 +129,6 @@
   max-width: 64rem;
   flex: 1;
   margin: 0 auto;
-  padding: 32px 16px;
 }
 
 .page-heading { margin-bottom: 24px; }
@@ -451,14 +450,10 @@
 }
 
 @media (min-width: 640px) {
-  .page-container { padding-right: 24px; padding-left: 24px; }
-
   .page-heading h1 { font-size: 30px; line-height: 1.2; }
 }
 
 @media (min-width: 1024px) {
-  .page-container { padding-right: 32px; padding-left: 32px; }
-
   .resource-grid,
   .loading-state { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

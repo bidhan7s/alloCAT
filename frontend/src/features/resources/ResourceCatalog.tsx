@@ -94,7 +94,7 @@ export function ResourceCatalog({ request }: ResourceCatalogProps) {
       : "Resources unavailable";
 
   return (
-    <main id="main-content" className="page-container" tabIndex={-1}>
+    <div className="page-container">
       <header className="page-heading">
         <h1>Catalog</h1>
         <p>Browse campus rooms and equipment, then filter the catalog to match your needs.</p>
@@ -260,7 +260,7 @@ export function ResourceCatalog({ request }: ResourceCatalogProps) {
           </>
         )}
       </section>
-    </main>
+    </div>
   );
 }
 
