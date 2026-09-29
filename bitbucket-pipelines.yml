@@ -17,6 +17,7 @@ pipelines:
           - npm ci
           - npm run lint
           - npm run typecheck
+          - npm test
           - npm run build
     - step:
         name: Backend lint and tests

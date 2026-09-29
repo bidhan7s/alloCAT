@@ -57,6 +57,7 @@ __pycache__/
 # Frontend tooling
 .vite/
 coverage/
+.npm-cache/
 
 # Local database data
 postgres_data/
