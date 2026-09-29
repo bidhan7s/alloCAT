@@ -1,7 +1,99 @@
+import { getAccessToken, setAccessToken } from "./lib/session";
+
 export const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || "/api";
 
 export async function getLiveness(): Promise<{ status: string }> {
   const response = await fetch(`${apiBaseUrl}/health/live`);
   if (!response.ok) throw new Error(`Backend returned ${response.status}`);
-  return response.json();
+  return response.json() as Promise<{ status: string }>;
+}
+
+export interface FieldError {
+  field: string;
+  code: string;
+  message: string;
+}
+
+/** The shared error envelope: { detail: { code, message, fieldErrors, details? } }. */
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+    public readonly fieldErrors: FieldError[] = [],
+    public readonly details: Record<string, string> = {},
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+interface ApiFetchOptions {
+  method?: string;
+  body?: unknown;
+  token?: string | null;
+}
+
+export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise<T> {
+  const { method = "GET", body, token = getAccessToken() } = options;
+
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl}${path}`, {
+      method,
+      headers: {
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+  } catch {
+    throw new ApiError(0, "NETWORK_ERROR", "Unable to connect. Check your connection and try again.");
+  }
+
+  let data: unknown = null;
+  try {
+    data = await response.json();
+  } catch {
+    // Non-JSON body: fall through to the generic error below.
+  }
+
+  if (response.ok) return data as T;
+
+  // An old request must not sign out a session established while it was pending.
+  if (response.status === 401 && token && token === getAccessToken()) setAccessToken(null);
+
+  const detail =
+    data !== null && typeof data === "object" && "detail" in data
+      ? (data as { detail: unknown }).detail
+      : null;
+
+  if (detail !== null && typeof detail === "object" && !Array.isArray(detail)) {
+    const envelope = detail as {
+      code?: unknown;
+      message?: unknown;
+      fieldErrors?: unknown;
+      details?: unknown;
+    };
+    throw new ApiError(
+      response.status,
+      typeof envelope.code === "string" ? envelope.code : `HTTP_${response.status}`,
+      typeof envelope.message === "string"
+        ? envelope.message
+        : "Something went wrong. Please try again.",
+      Array.isArray(envelope.fieldErrors) ? (envelope.fieldErrors as FieldError[]) : [],
+      envelope.details !== null &&
+        typeof envelope.details === "object" &&
+        !Array.isArray(envelope.details)
+        ? (envelope.details as Record<string, string>)
+        : {},
+    );
+  }
+
+  // Endpoints outside the shared envelope return detail as a plain string.
+  throw new ApiError(
+    response.status,
+    `HTTP_${response.status}`,
+    typeof detail === "string" ? detail : "Something went wrong. Please try again.",
+  );
 }
