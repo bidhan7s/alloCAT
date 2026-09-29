@@ -65,7 +65,7 @@
     @apply min-h-11 rounded-md px-5 py-2.5 text-base font-semibold text-on-primary
       transition duration-150 ease-out hover:text-accent-bright active:scale-[0.97];
   }
-  .site-header :focus-visible { outline-color: var(--color-accent-bright); }
+  .site-header :focus-visible, .nav-button:focus-visible { outline-color: var(--color-accent-bright); }
   .admin-tag { @apply rounded-full border border-accent-bright px-2 py-0.5 text-sm font-semibold text-accent-bright; }
   main { @apply mx-auto w-full max-w-5xl flex-1 px-4 py-8 sm:px-6 lg:px-8; }
   .auth-page { @apply mx-auto w-full max-w-2xl; }

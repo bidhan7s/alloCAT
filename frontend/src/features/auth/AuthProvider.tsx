@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
+import { setAccessToken } from "../../lib/session";
 import { ApiError, login, request } from "./api";
 import { AuthContext, type AuthState } from "./context";
 import type { Credentials, User } from "./types";
@@ -14,6 +15,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const clear = useCallback((reason = "") => {
     session.current.controller.abort();
+    setAccessToken(null);
     session.current = { token: "", controller: new AbortController(), expiresAt: 0 };
     setUser(null);
     setStatus("anonymous");
@@ -61,6 +63,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     session.current.controller.abort();
     const current = { token: "", controller: new AbortController(), expiresAt: 0 };
     session.current = current;
+    setAccessToken(null);
     setUser(null);
     setExpiresAt(0);
     setStatus("signingIn");
@@ -70,6 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const result = await login(credentials, current.controller.signal);
       if (current !== session.current) throw new DOMException("Session ended", "AbortError");
       current.token = result.accessToken;
+      setAccessToken(result.accessToken); // ponytail: bridge to lib/session store until SCRUM-51 unifies sessions
       current.expiresAt = startedAt + result.expiresIn * 1000;
       setExpiresAt(current.expiresAt);
       await loadUser();
