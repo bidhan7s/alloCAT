@@ -2,6 +2,41 @@ import { getAccessToken, setAccessToken } from "./lib/session";
 
 export const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || "/api";
 
+export type ApiRequest = <T>(path: string, options?: RequestInit) => Promise<T>;
+
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export const request: ApiRequest = async <T>(
+  path: string,
+  options: RequestInit = {},
+): Promise<T> => {
+  let response: Response;
+
+  try {
+    response = await fetch(`${apiBaseUrl}${path}`, {
+      ...options,
+      cache: "no-store",
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new ApiError(0, "Unable to connect. Check your connection and try again.");
+  }
+
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new ApiError(response.status, readErrorMessage(response.status, body));
+  }
+
+  return body as T;
+};
+
 export async function getLiveness(): Promise<{ status: string }> {
   const response = await fetch(`${apiBaseUrl}/health/live`);
   if (!response.ok) throw new Error(`Backend returned ${response.status}`);
@@ -96,4 +131,29 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     `HTTP_${response.status}`,
     typeof detail === "string" ? detail : "Something went wrong. Please try again.",
   );
+}
+
+function readErrorMessage(status: number, body: unknown): string {
+  if (status === 401) return "You've been signed out. Please sign in again.";
+  if (status === 403) return "You don't have access to this page.";
+
+  if (isRecord(body)) {
+    const { detail } = body;
+    if (typeof detail === "string") return detail;
+    if (isRecord(detail) && typeof detail.message === "string") {
+      return detail.message;
+    }
+    if (Array.isArray(detail)) {
+      const messages = detail
+        .map((entry) => (isRecord(entry) && typeof entry.msg === "string" ? entry.msg : null))
+        .filter((message): message is string => message !== null);
+      if (messages.length) return messages.join(" ");
+    }
+  }
+
+  return "Something went wrong. Please try again.";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }
