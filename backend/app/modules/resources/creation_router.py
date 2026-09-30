@@ -7,10 +7,13 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.modules.auth.dependencies import require_administrator
+from app.modules.resources.creation_errors import ResourceCreationRoute
 from app.modules.resources.creation_repository import add_resource
 from app.modules.resources.creation_schemas import ResourceCreate, ResourceResponse
 
-router = APIRouter(prefix="/api/v1/resources", tags=["resources"])
+router = APIRouter(
+    prefix="/api/v1/resources", tags=["resources"], route_class=ResourceCreationRoute
+)
 
 
 @router.post(
