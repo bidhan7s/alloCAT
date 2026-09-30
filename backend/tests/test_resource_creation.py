@@ -49,6 +49,7 @@ def test_administrator_creates_resource(api, body):
     client, db, headers = api
     response = client.post("/api/v1/resources", json=body, headers=headers)
     assert response.status_code == 201
+    assert response.headers["cache-control"] == "no-store"
     result = response.json()
     assert result["id"] == "9007199254740993"
     assert result["status"] == "ACTIVE" and result["features"] == []
@@ -133,6 +134,93 @@ def test_failed_write_rolls_back():
         add_resource(db, ResourceCreate(**ROOM))
     db.rollback.assert_called_once()
     db.refresh.assert_not_called()
+
+
+@pytest.mark.parametrize("body, field", [
+    ({**ROOM, "capacity": 0}, "capacity"),
+    ({**ROOM, "equipmentType": "camera"}, "body"),
+    ({**ROOM, "features": [None]}, "features.0"),
+    ({**ROOM, "name": "bad\x00name"}, "name"),
+    ({**ROOM, "category": "bad\x00category"}, "category"),
+    ({**ROOM, "location": "bad\x00location"}, "location"),
+    ({**EQUIPMENT, "equipmentType": "bad\x00type"}, "equipmentType"),
+    ({**ROOM, "features": ["bad\x00feature"]}, "features"),
+])
+def test_validation_uses_shared_error_contract(api, body, field):
+    client, db, headers = api
+    response = client.post("/api/v1/resources", json=body, headers=headers)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "VALIDATION_ERROR"
+    assert detail["message"]
+    assert detail["fieldErrors"][0]["field"] == field
+    assert detail["fieldErrors"][0]["code"]
+    assert detail["fieldErrors"][0]["message"]
+    assert response.headers["cache-control"] == "no-store"
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
+
+
+def test_malformed_json_uses_shared_error_contract(api):
+    client, db, headers = api
+    response = client.post("/api/v1/resources", content="{",
+                           headers={**headers, "Content-Type": "application/json"})
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "VALIDATION_ERROR"
+    db.add.assert_not_called()
+
+
+def test_database_failure_is_json_and_does_not_expose_input(api, caplog):
+    client, db, headers = api
+    db.commit.side_effect = SQLAlchemyError("private submitted data and SQL")
+    response = client.post("/api/v1/resources", json=ROOM, headers=headers)
+    assert response.status_code == 500
+    assert response.json() == {"detail": {
+        "code": "INTERNAL_ERROR", "message": "Something went wrong. Please try again.",
+        "fieldErrors": [],
+    }}
+    assert response.headers["cache-control"] == "no-store"
+    assert "private submitted data" not in caplog.text
+    db.rollback.assert_called_once()
+
+
+def test_api_creation_with_real_database_roles(catalog_db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "jwt_secret", "test-resource-creation-secret-32-bytes")
+    with Session(catalog_db) as db:
+        admin = User(name="Admin", email="creation-admin@example.com", password_hash="unused",
+                     role="administrator", status="ACTIVE")
+        student = User(name="Student", email="creation-student@example.com", password_hash="unused",
+                       role="student", status="ACTIVE")
+        db.add_all([admin, student])
+        db.commit()
+        admin_id, student_id = admin.id, student.id
+
+    def database_session():
+        with Session(catalog_db) as db:
+            yield db
+
+    app = FastAPI()
+    app.include_router(api_router)
+    app.dependency_overrides[get_db] = database_session
+    with TestClient(app) as client:
+        assert client.post("/api/v1/resources", json=ROOM).status_code == 401
+        student_headers = {"Authorization": f"Bearer {create_access_token(student_id)}"}
+        assert client.post("/api/v1/resources", json=ROOM,
+                           headers=student_headers).status_code == 403
+        admin_headers = {"Authorization": f"Bearer {create_access_token(admin_id)}"}
+        for body in [ROOM, EQUIPMENT]:
+            response = client.post("/api/v1/resources", json=body, headers=admin_headers)
+            assert response.status_code == 201
+            with Session(catalog_db) as db:
+                saved = db.get(Resource, int(response.json()["id"]))
+                assert saved.name == body["name"] and saved.kind == body["kind"]
+                assert saved.status == "ACTIVE"
+        # An existing token must stop granting creation after a database role change.
+        with Session(catalog_db) as db:
+            db.get(User, admin_id).role = "student"
+            db.commit()
+        assert client.post("/api/v1/resources", json=ROOM,
+                           headers=admin_headers).status_code == 403
 
 
 def test_created_resource_persists_in_postgresql(catalog_db):  # noqa: F811
