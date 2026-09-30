@@ -22,12 +22,21 @@ class ResourceCreate(BaseModel):
     features: list[str] = Field(default_factory=list)
     status: Literal["ACTIVE", "DISABLED", "MAINTENANCE", "RETIRED"] = "ACTIVE"
 
+    @field_validator("name", "category", "location", "equipment_type")
+    @classmethod
+    def reject_null_character(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:
+            raise ValueError("text must not contain null characters")
+        return value
+
     @field_validator("features")
     @classmethod
     def normalize_features(cls, values: list[str]) -> list[str]:
         normalized = [value.strip().lower() for value in values]
         if any(not value for value in normalized):
             raise ValueError("features must contain nonempty names")
+        if any("\x00" in value for value in normalized):
+            raise ValueError("features must not contain null characters")
         return list(dict.fromkeys(normalized))
 
     @model_validator(mode="after")
