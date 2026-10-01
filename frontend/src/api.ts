@@ -4,15 +4,6 @@ export const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || "/api";
 
 export type ApiRequest = <T>(path: string, options?: RequestInit) => Promise<T>;
 
-export class ApiError extends Error {
-  constructor(
-    public readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
 export const request: ApiRequest = async <T>(
   path: string,
   options: RequestInit = {},
@@ -26,12 +17,12 @@ export const request: ApiRequest = async <T>(
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") throw error;
-    throw new ApiError(0, "Unable to connect. Check your connection and try again.");
+    throw new ApiError(0, "NETWORK_ERROR", "Unable to connect. Check your connection and try again.");
   }
 
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new ApiError(response.status, readErrorMessage(response.status, body));
+    throw new ApiError(response.status, `HTTP_${response.status}`, readErrorMessage(response.status, body));
   }
 
   return body as T;
