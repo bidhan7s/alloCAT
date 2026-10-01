@@ -7,9 +7,9 @@ import { ReservationPage } from "./features/reservations/ReservationPage";
 import { ResourceCatalog } from "./features/resources/ResourceCatalog";
 
 function Resources() {
-  const { user } = useAuth();
+  const { user, request } = useAuth();
   if (!user) return <Navigate to="/login" replace />;
-  return <ResourceCatalog />;
+  return <ResourceCatalog request={request} />;
 }
 
 export default function App() {

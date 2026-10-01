@@ -11,6 +11,11 @@ import { validate } from "./validation";
 const profile = { id: "9007199254740993", name: "Alex", email: "alex@example.com", role: "student" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
 const token = () => json({ accessToken: "test-token", tokenType: "bearer", expiresIn: 1800 });
+const catalog = () => json({
+  items: [],
+  filters: { category: null, minCapacity: null, features: [], startTime: null, endTime: null, availableOnly: null },
+  pagination: { page: 1, pageSize: 20, totalItems: 0, totalPages: 0 },
+});
 function mount(path = "/login", extra?: React.ReactNode) {
   return render(<MemoryRouter initialEntries={[path]}><AuthProvider><App />{extra}</AuthProvider></MemoryRouter>);
 }
@@ -80,20 +85,22 @@ it("clears rejected passwords and prevents duplicate login while pending", async
 });
 
 it("waits for /me, retries a network failure, and signs out without browser storage", async () => {
-  const fetchMock = vi.fn().mockResolvedValueOnce(token()).mockRejectedValueOnce(new TypeError("offline")).mockResolvedValueOnce(json(profile));
+  const fetchMock = vi.fn().mockResolvedValueOnce(token()).mockRejectedValueOnce(new TypeError("offline"))
+    .mockResolvedValueOnce(json(profile)).mockResolvedValueOnce(catalog());
   vi.stubGlobal("fetch", fetchMock);
   mount();
   const user = await fillLogin();
   await screen.findByRole("button", { name: "Retry account lookup" });
-  expect(screen.queryByText("Welcome, Alex.")).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Catalog" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Retry account lookup" }));
-  await screen.findByText("Welcome, Alex.");
+  await screen.findByText("0 resources");
   expect(new Headers(fetchMock.mock.calls[1][1].headers).get("Authorization")).toBe("Bearer test-token");
+  expect(new Headers(fetchMock.mock.calls[3][1].headers).get("Authorization")).toBe("Bearer test-token");
   expect(localStorage.length).toBe(0);
   expect(sessionStorage.length).toBe(0);
   await user.click(screen.getByRole("button", { name: "Sign out" }));
   await screen.findByLabelText("Email");
-  expect(screen.queryByText("Welcome, Alex.")).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Catalog" })).toBeNull();
 });
 
 it("ignores a late /me response after ending the session", async () => {
@@ -105,7 +112,7 @@ it("ignores a late /me response after ending the session", async () => {
   await screen.findByText("Loading your account…");
   await user.click(screen.getByRole("button", { name: "Back to sign in" }));
   await act(async () => resolve(json(profile)));
-  expect(screen.queryByText("Welcome, Alex.")).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Catalog" })).toBeNull();
   expect(screen.getByLabelText("Email")).toBeTruthy();
 });
 
@@ -116,15 +123,16 @@ function ProtectedProbe() {
 }
 it.each([401, 403, 500])("handles protected %i according to the session contract", async status => {
   const fetchMock = vi.fn().mockResolvedValueOnce(token()).mockResolvedValueOnce(json(profile))
+    .mockResolvedValueOnce(catalog())
     .mockResolvedValueOnce(json({ detail: { code: "FAILURE", message: "Request rejected.", fieldErrors: [] } }, status));
   vi.stubGlobal("fetch", fetchMock);
   mount("/login", <ProtectedProbe />);
   const user = await fillLogin();
-  await screen.findByText("Welcome, Alex.");
+  await screen.findByText("0 resources");
   await user.click(screen.getByRole("button", { name: "Protected call" }));
-  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
   if (status === 401) await screen.findByLabelText("Email");
-  else expect(screen.getByText("Welcome, Alex.")).toBeTruthy();
+  else expect(screen.getByRole("heading", { name: "Catalog" })).toBeTruthy();
 });
 
 it("does not restore an authenticated session on a new mount", () => {
@@ -143,13 +151,14 @@ it("rejects external protected request targets", async () => {
 });
 
 it("clears the session when its token expires", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(token()).mockResolvedValueOnce(json(profile)));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(token()).mockResolvedValueOnce(json(profile))
+    .mockResolvedValueOnce(catalog()));
   mount();
   await fillLogin();
-  await screen.findByText("Welcome, Alex.");
+  await screen.findByText("0 resources");
   vi.useFakeTimers();
   vi.setSystemTime(Date.now() + 1800 * 1000 + 1);
   await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(screen.getByText("Your session has expired. Please sign in again.")).toBeTruthy();
-  expect(screen.queryByText("Welcome, Alex.")).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Catalog" })).toBeNull();
 });
