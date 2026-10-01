@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { useAccessToken } from "../../lib/session";
 import { ReservationForm } from "./ReservationForm";
@@ -43,13 +43,15 @@ export function ReservationPage() {
       <div className="space-y-6">
         <h1 className="break-words text-2xl font-bold text-primary sm:text-3xl">Reserve {displayName}</h1>
         <div className="rounded-md border border-info bg-info-container p-4 text-primary">
-          <p className="text-base">Please sign in to continue.</p>
+          <p className="text-base">
+            Please <Link className="font-semibold underline" to="/login">sign in</Link> to continue.
+          </p>
         </div>
       </div>
     );
   }
 
-  return <SelectedReservation key={`${resourceId}:${token}`} resourceId={resourceId} resourceName={resourceName} />;
+  return <SelectedReservation key={`${resourceId}:${token ? "authed" : "anon"}`} resourceId={resourceId} resourceName={resourceName} />;
 }
 
 function SelectedReservation({ resourceId, resourceName }: { resourceId: number; resourceName?: string }) {
