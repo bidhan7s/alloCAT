@@ -20,7 +20,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className={`${shellClass} flex flex-wrap items-center gap-x-6 gap-y-2 py-3`}>
           <Link
             to="/"
-            className="text-xl font-bold hover:text-accent-bright focus-visible:outline-accent-bright"
+            className="text-xl font-bold text-on-primary no-underline hover:text-accent-bright focus-visible:outline-accent-bright"
           >
             Allocat
           </Link>
