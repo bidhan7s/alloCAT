@@ -61,6 +61,7 @@ export function ResourceCatalog({ request }: ResourceCatalogProps) {
       })
       .catch((caught: unknown) => {
         if (caught instanceof DOMException && caught.name === "AbortError") return;
+        setResponse(null);
         setError({
           message: caught instanceof Error ? caught.message : "Something went wrong. Please try again.",
           signedOut: caught instanceof ApiError && caught.status === 401,
