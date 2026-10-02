@@ -61,6 +61,8 @@ The backend exposes JSON endpoints `POST /api/v1/auth/register`, `POST /api/v1/a
 
 Protected backend routes can import `get_current_user` or `CurrentUser` from `app.modules.auth.dependencies`. This dependency returns the current active SQLAlchemy `User`, including the database role for SCRUM-48's role checks. Missing/invalid authentication returns `401`; role-based `403` checks belong in the shared permissions dependency.
 
+Run the authentication tests from `backend/` with `python -m pytest tests -k auth`. Service unit tests isolate hashing and persistence; security and HTTP contract tests exercise real password hashing and JWT validation with an isolated database-session double. The PostgreSQL integration tests verify registration, canonical-email uniqueness, login, and protected access using the real repositories and migrations. Set `MIGRATION_TEST_DATABASE_URL` to a disposable PostgreSQL database to run them; otherwise they are explicitly skipped. Each integration run creates and removes its own schema. The existing PostgreSQL pipeline step runs these tests automatically.
+
 ### React authentication and first administrator
 
 The frontend now includes registration, login, shared authentication state, and
