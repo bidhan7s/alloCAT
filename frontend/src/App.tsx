@@ -4,13 +4,9 @@ import { AppShell } from "./components/AppShell";
 import { AuthForm } from "./features/auth/AuthForm";
 import { useAuth } from "./features/auth/context";
 import { ReservationPage } from "./features/reservations/ReservationPage";
-import { ResourceCatalog } from "./features/resources/ResourceCatalog";
-
-function Resources() {
-  const { user, request } = useAuth();
-  if (!user) return <Navigate to="/login" replace />;
-  return <ResourceCatalog request={request} />;
-}
+import { BrowseCatalogPage } from "./features/resources/BrowseCatalogPage";
+import { BrowseDetailPage } from "./features/resources/BrowseDetailPage";
+import { BrowseLayout } from "./features/resources/BrowseLayout";
 
 export default function App() {
   const { user } = useAuth();
@@ -19,7 +15,10 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<AuthForm key="login" />} />
         <Route path="/register" element={<AuthForm key="register" registering />} />
-        <Route path="/resources" element={<Resources />} />
+        <Route path="/resources" element={<BrowseLayout />}>
+          <Route index element={<BrowseCatalogPage />} />
+          <Route path=":resourceId" element={<BrowseDetailPage />} />
+        </Route>
         <Route path="/reserve" element={<ReservationPage />} />
         <Route path="*" element={<Navigate to={user ? "/resources" : "/login"} replace />} />
       </Routes>
