@@ -5,12 +5,9 @@ import { AuthForm } from "./features/auth/AuthForm";
 import { useAuth } from "./features/auth/context";
 import { RequireAccess } from "./features/auth/RequireAccess";
 import { ReservationPage } from "./features/reservations/ReservationPage";
-import { ResourceCatalog } from "./features/resources/ResourceCatalog";
-
-function Resources() {
-  const { request } = useAuth();
-  return <ResourceCatalog request={request} />;
-}
+import { BrowseCatalogPage } from "./features/resources/BrowseCatalogPage";
+import { BrowseDetailPage } from "./features/resources/BrowseDetailPage";
+import { BrowseLayout } from "./features/resources/BrowseLayout";
 
 export default function App() {
   const { user } = useAuth();
@@ -20,7 +17,10 @@ export default function App() {
         <Route path="/login" element={<AuthForm key="login" />} />
         <Route path="/register" element={<AuthForm key="register" registering />} />
         <Route element={<RequireAccess />}>
-          <Route path="/resources" element={<Resources />} />
+          <Route path="/resources" element={<BrowseLayout />}>
+            <Route index element={<BrowseCatalogPage />} />
+            <Route path=":resourceId" element={<BrowseDetailPage />} />
+          </Route>
           <Route path="/reserve" element={<ReservationPage />} />
         </Route>
         <Route path="/forbidden" element={<section className="welcome-card mx-auto max-w-2xl" aria-labelledby="access-title">
