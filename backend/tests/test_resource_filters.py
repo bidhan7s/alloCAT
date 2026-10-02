@@ -237,6 +237,62 @@ def test_combined_filters_use_and_behavior(client: TestClient) -> None:
     assert body["items"][0]["capacity"] >= 5
 
 
+def test_equipment_category_and_capacity_combination_is_empty(client: TestClient) -> None:
+    response = client.get(
+        "/api/v1/resources/availability",
+        params={"category": "camera", "minCapacity": 1},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["items"] == []
+    assert response.json()["pagination"] == {
+        "page": 1, "pageSize": 20, "totalItems": 0, "totalPages": 0,
+    }
+
+
+def test_pagination_follows_filtering_and_stable_sort(client: TestClient) -> None:
+    response = client.get(
+        "/api/v1/resources/availability",
+        params={"category": "study_room", "page": 2, "pageSize": 1},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [item["id"] for item in body["items"]] == ["1"]
+    assert body["pagination"] == {
+        "page": 2, "pageSize": 1, "totalItems": 2, "totalPages": 2,
+    }
+
+
+def test_page_past_last_returns_empty_items_with_total(client: TestClient) -> None:
+    response = client.get(
+        "/api/v1/resources/availability",
+        params={"category": "camera", "page": 3, "pageSize": 1},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["items"] == []
+    assert response.json()["pagination"] == {
+        "page": 3, "pageSize": 1, "totalItems": 1, "totalPages": 1,
+    }
+
+
+def test_combined_filters_and_availability_use_and_behavior(
+    client: TestClient, fake_db: FakeSession
+) -> None:
+    fake_db.blocked_resource_ids = (1,)
+    response = client.get(
+        "/api/v1/resources/availability",
+        params=_time_params(
+            category="study_room", minCapacity=5, features="whiteboard,projector"
+        ),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["items"] == []
+    assert response.json()["pagination"]["totalItems"] == 0
+
+
 def test_default_available_only_excludes_overlapping_resource(
     client: TestClient, fake_db: FakeSession
 ) -> None:
@@ -327,6 +383,27 @@ def test_unknown_feature_returns_422(client: TestClient) -> None:
 
     assert response.status_code == 422
     assert response.json() == {"detail": "Unknown resource feature: espresso"}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"category": ""},
+        {"category": "STUDY_ROOM"},
+        {"features": ""},
+        {"features": "whiteboard,"},
+        {"minCapacity": 0},
+        {"minCapacity": "two"},
+        {"page": 0},
+        {"pageSize": 101},
+    ],
+)
+def test_invalid_filter_and_page_values_return_422(
+    client: TestClient, params: dict[str, object]
+) -> None:
+    response = client.get("/api/v1/resources/availability", params=params)
+
+    assert response.status_code == 422
 
 
 def test_partial_time_range_returns_422(client: TestClient) -> None:
