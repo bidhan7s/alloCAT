@@ -61,6 +61,11 @@
   }
   .brand { @apply flex min-h-11 items-center text-xl font-bold text-on-primary no-underline hover:text-accent-bright; }
   .account-nav { @apply flex w-full flex-wrap items-center gap-4 md:ml-auto md:w-auto; }
+  .account-link {
+    @apply inline-flex min-h-11 items-center rounded-md py-2.5 font-semibold text-on-primary
+      no-underline hover:text-accent-bright;
+  }
+  .account-link[aria-current="page"] { @apply text-accent-bright underline underline-offset-4; }
   .nav-button {
     @apply min-h-11 rounded-md px-5 py-2.5 text-base font-semibold text-on-primary
       transition duration-150 ease-out hover:text-accent-bright active:scale-[0.97];
