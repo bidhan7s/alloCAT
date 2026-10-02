@@ -1,14 +1,14 @@
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Link, Navigate, Route, Routes } from "react-router-dom";
 
 import { AppShell } from "./components/AppShell";
 import { AuthForm } from "./features/auth/AuthForm";
 import { useAuth } from "./features/auth/context";
+import { RequireAccess } from "./features/auth/RequireAccess";
 import { ReservationPage } from "./features/reservations/ReservationPage";
 import { ResourceCatalog } from "./features/resources/ResourceCatalog";
 
 function Resources() {
-  const { user, request } = useAuth();
-  if (!user) return <Navigate to="/login" replace />;
+  const { request } = useAuth();
   return <ResourceCatalog request={request} />;
 }
 
@@ -19,9 +19,26 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<AuthForm key="login" />} />
         <Route path="/register" element={<AuthForm key="register" registering />} />
-        <Route path="/resources" element={<Resources />} />
-        <Route path="/reserve" element={<ReservationPage />} />
-        <Route path="*" element={<Navigate to={user ? "/resources" : "/login"} replace />} />
+        <Route element={<RequireAccess />}>
+          <Route path="/resources" element={<Resources />} />
+          <Route path="/reserve" element={<ReservationPage />} />
+        </Route>
+        <Route path="/forbidden" element={<section className="welcome-card mx-auto max-w-2xl" aria-labelledby="access-title">
+          <h1 id="access-title">No access</h1><p className="page-purpose">You don't have access to this page.</p>
+          <Link to="/resources">Back to catalog</Link>
+        </section>} />
+        <Route element={<RequireAccess roles={["administrator"]} />}>
+          <Route path="/admin/resources" element={<section aria-labelledby="manage-title">
+            <h1 id="manage-title">Manage resources</h1>
+            <p className="page-purpose">Resource management is planned for a later sprint.</p>
+            <Link to="/resources">Back to catalog</Link>
+          </section>} />
+        </Route>
+        <Route path="/" element={<Navigate to={user ? "/resources" : "/login"} replace />} />
+        <Route path="*" element={<section className="welcome-card mx-auto max-w-2xl" aria-labelledby="not-found-title">
+          <h1 id="not-found-title">Page not found</h1><p className="page-purpose">We couldn't find that page. It may have moved.</p>
+          <Link to="/resources">Back to catalog</Link>
+        </section>} />
       </Routes>
     </AppShell>
   );
