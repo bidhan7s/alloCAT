@@ -4,6 +4,7 @@ import { ApiError, register } from "./api";
 import { useAuth } from "./context";
 import type { Field, FieldErrors } from "./types";
 import { validate, type FormValues } from "./validation";
+import { getReturnTo } from "./returnTo";
 
 export function AuthForm({ registering = false }: { registering?: boolean }) {
   const auth = useAuth();
@@ -27,7 +28,8 @@ export function AuthForm({ registering = false }: { registering?: boolean }) {
       focusAfterRequest.current = null;
     }
   }, [pending]);
-  if (auth.user) return <Navigate to="/resources" replace />;
+  const returnTo = getReturnTo(location.state);
+  if (auth.status === "authenticated" && auth.user) return <Navigate to={returnTo} replace />;
   const fields: Field[] = registering ? ["name", "email", "password", "confirmPassword"] : ["email", "password"];
   const labels: Record<Field, string> = { name: "Name", email: "Email", password: "Password", confirmPassword: "Confirm password" };
   const focusError = (next: FieldErrors) => inputs.current[fields.find(field => next[field]) ?? "email"]?.focus();
@@ -49,7 +51,7 @@ export function AuthForm({ registering = false }: { registering?: boolean }) {
         const user = await register({ name: values.name.trim(), email, password: values.password }, controller.signal);
         if (controller.signal.aborted) return;
         clearPasswords();
-        navigate("/login", { replace: true, state: { email: user.email, message: "Account created. Please sign in." } });
+        navigate("/login", { replace: true, state: { email: user.email, message: "Account created. Please sign in.", returnTo } });
       } else {
         await auth.signIn({ email, password: values.password });
         clearPasswords();
@@ -125,7 +127,7 @@ export function AuthForm({ registering = false }: { registering?: boolean }) {
         <button type="submit" className="primary-button" disabled={pending}>{pending ? registering ? "Creating account…" : "Signing in…" : registering ? "Create account" : "Sign in"}</button>
         </fieldset>
       </form>}
-      <p className="auth-switch">{registering ? "Already have an account? " : "New to Allocat? "}<Link to={registering ? "/login" : "/register"}>{registering ? "Sign in" : "Create an account"}</Link></p>
+      <p className="auth-switch">{registering ? "Already have an account? " : "New to Allocat? "}<Link to={registering ? "/login" : "/register"} state={{ returnTo }}>{registering ? "Sign in" : "Create an account"}</Link></p>
     </div></div>
   </section>;
 }

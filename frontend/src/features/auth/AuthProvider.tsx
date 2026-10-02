@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { setAccessToken } from "../../lib/session";
+import { setAccessToken, useAccessToken } from "../../lib/session";
 import { ApiError, login, request } from "./api";
 import { AuthContext, type AuthState } from "./context";
 import type { Credentials, User } from "./types";
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
+  const accessToken = useAccessToken();
   const [user, setUser] = useState<User | null>(null);
   const [status, setStatus] = useState<AuthState["status"]>("anonymous");
   const [message, setMessage] = useState("");
@@ -23,6 +24,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setMessage(reason);
     navigate("/login", { replace: true });
   }, [navigate]);
+
+  // Reservation requests still use the shared token store. When that client
+  // invalidates the session on 401, clear the identity used by route guards too.
+  useEffect(() => {
+    if (accessToken === null && session.current.token) {
+      clear("You've been signed out. Please sign in again.");
+    }
+  }, [accessToken, clear]);
 
   const protectedRequest = useCallback(async <T,>(path: string, options: RequestInit = {}): Promise<T> => {
     const current = session.current;

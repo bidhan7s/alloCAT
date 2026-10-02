@@ -1,12 +1,11 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { useAuth } from "../features/auth/context";
+import { AccountNavigation } from "../features/auth/AccountNavigation";
 
 const shellClass = "mx-auto w-full max-w-[100rem] px-4 sm:px-6 lg:px-8 xl:px-10";
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { user, signOut } = useAuth();
   return (
     <div className="flex min-h-dvh flex-col bg-background text-on-surface">
       <a
@@ -24,14 +23,10 @@ export function AppShell({ children }: { children: ReactNode }) {
           >
             Allocat
           </Link>
-          {user && (
-            <nav className="account-nav" aria-label="Account">
-              {user.role === "administrator" && <span className="admin-tag">Admin</span>}
-              <button type="button" className="nav-button" onClick={signOut}>
-                Sign out
-              </button>
-            </nav>
-          )}
+          <AccountNavigation items={[
+            { to: "/resources", label: "Catalog" },
+            { to: "/admin/resources", label: "Manage resources", roles: ["administrator"] },
+          ]} />
         </div>
       </header>
 
