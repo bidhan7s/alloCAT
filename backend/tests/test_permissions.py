@@ -1,4 +1,5 @@
-from fastapi import Depends, FastAPI
+import pytest
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.modules.auth.dependencies import (
@@ -82,3 +83,21 @@ def test_require_roles_rejects_empty_allowlist() -> None:
         pass
     else:
         raise AssertionError("an empty role allowlist must not create an accessible route")
+
+
+@pytest.mark.parametrize("allowed_roles", [
+    (Role.STUDENT,),
+    (Role.ADMINISTRATOR,),
+    (Role.STUDENT, Role.ADMINISTRATOR),
+])
+@pytest.mark.parametrize("role", ["student", "administrator", "unknown"])
+def test_role_allowlist_returns_same_user_or_forbids(allowed_roles, role) -> None:
+    user = User(id=42, role=role, status="ACTIVE")
+    check_role = require_roles(*allowed_roles)
+    if role in allowed_roles:
+        assert check_role(user) is user
+    else:
+        with pytest.raises(HTTPException) as error:
+            check_role(user)
+        assert error.value.status_code == 403
+        assert error.value.detail["code"] == "FORBIDDEN"
