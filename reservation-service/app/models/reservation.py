@@ -1,6 +1,7 @@
 """Reservation records owned by the Reservation service."""
 
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     BigInteger,
@@ -14,9 +15,12 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
+
+if TYPE_CHECKING:
+    from app.models.allocation import ResourceAllocation
 
 RESERVATION_STATUSES = (
     "CONFIRMED",
@@ -54,6 +58,10 @@ class Reservation(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), server_onupdate=FetchedValue()
+    )
+
+    allocation: Mapped["ResourceAllocation | None"] = relationship(
+        back_populates="reservation", passive_deletes="all"
     )
 
     __table_args__ = (
