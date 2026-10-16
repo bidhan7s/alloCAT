@@ -1,0 +1,343 @@
+"""Booking logic checks against PostgreSQL."""
+
+import os
+import subprocess
+import sys
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from threading import Barrier
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
+
+
+ROOT = Path(__file__).resolve().parents[1]
+NOW = datetime(2030, 1, 5, 14, tzinfo=UTC)
+START = NOW + timedelta(days=1)
+END = START + timedelta(hours=1)
+
+
+class BookingServiceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        database_url = os.getenv("MIGRATION_TEST_DATABASE_URL")
+        if not database_url:
+            raise unittest.SkipTest(
+                "Set MIGRATION_TEST_DATABASE_URL to run PostgreSQL checks"
+            )
+
+        cls.admin = create_engine(database_url)
+        cls.addClassCleanup(cls.admin.dispose)
+
+        # A unique schema keeps these tests separate from other tests.
+        cls.schema = f"test_booking_{uuid4().hex}"
+
+        with cls.admin.begin() as connection:
+            connection.execute(
+                text(f'CREATE SCHEMA "{cls.schema}"')
+            )
+
+        cls.addClassCleanup(cls._drop_schema)
+
+        url = make_url(database_url).update_query_dict({
+            "options": (
+                f"-csearch_path={cls.schema},public "
+                "-cstatement_timeout=10000"
+            ),
+        })
+        cls.database_url = url.render_as_string(
+            hide_password=False
+        )
+        cls.engine = create_engine(url)
+        cls.addClassCleanup(cls.engine.dispose)
+
+        # Build the real schema using the application's migrations.
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "alembic",
+                "-c",
+                str(ROOT / "alembic.ini"),
+                "upgrade",
+                "head",
+            ],
+            cwd=ROOT,
+            env={
+                **os.environ,
+                "DATABASE_URL": cls.database_url,
+            },
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if result.returncode:
+            raise AssertionError(result.stderr)
+
+    @classmethod
+    def _drop_schema(cls):
+        with cls.admin.begin() as connection:
+            connection.execute(
+                text(f'DROP SCHEMA "{cls.schema}" CASCADE')
+            )
+
+    def setUp(self):
+        # Empty only this test suite's temporary tables.
+        with self.engine.begin() as connection:
+            connection.execute(text(
+                "TRUNCATE resource_allocations, reservations "
+                "RESTART IDENTITY"
+            ))
+
+        with patch.dict(os.environ, {
+            "DATABASE_URL": self.database_url,
+        }):
+            from app.core.config import Settings
+            from app.modules.reservations import service
+
+        self.service = service
+        self.settings = Settings(
+            _env_file=None,
+            database_url=self.database_url,
+            reservation_max_duration_minutes=120,
+            reservation_advance_days=7,
+        )
+        self.lookup = Mock(return_value=service.BookingResource(
+            id=1,
+            status="ACTIVE",
+            kind="ROOM",
+        ))
+
+        # Fixed time prevents tests from depending on today's date.
+        clock = self.enterContext(
+            patch.object(service, "datetime")
+        )
+        clock.now.return_value = NOW
+
+    def _book(self, *, start=START, end=END, resource_id=1):
+        from app.modules.reservations.schemas import (
+            ReservationCreateBody,
+        )
+
+        body = ReservationCreateBody(
+            resourceId=resource_id,
+            startTime=start,
+            endTime=end,
+        )
+
+        with Session(self.engine) as session:
+            return self.service.create_reservation(
+                session,
+                user_id=7,
+                data=body,
+                get_resource=self.lookup,
+                settings=self.settings,
+            )
+
+    def _counts(self):
+        with self.engine.connect() as connection:
+            row = connection.execute(text(
+                "SELECT "
+                "(SELECT count(*) FROM reservations), "
+                "(SELECT count(*) FROM resource_allocations)"
+            )).one()
+            return tuple(row)
+
+    def test_room_booking_saves_both_records_and_deadline(self):
+        result = self._book()
+
+        self.assertEqual(result["userId"], "7")
+        self.assertEqual(result["resourceId"], "1")
+        self.assertEqual(result["status"], "CONFIRMED")
+        self.assertEqual(self._counts(), (1, 1))
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations"
+            ))
+        self.assertEqual(
+            deadline, START + timedelta(minutes=15)
+        )
+        self.lookup.assert_called_once_with(1)
+
+    def test_equipment_has_no_checkin_deadline(self):
+        self.lookup.return_value = self.service.BookingResource(
+            id=1,
+            status="ACTIVE",
+            kind="EQUIPMENT",
+        )
+
+        self._book()
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations"
+            ))
+        self.assertIsNone(deadline)
+        self.assertEqual(self._counts(), (1, 1))
+
+    def test_overlap_returns_conflict_without_extra_records(self):
+        self._book()
+
+        with self.assertRaises(HTTPException) as error:
+            self._book(
+                start=START + timedelta(minutes=30),
+                end=END + timedelta(minutes=30),
+            )
+
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(
+            error.exception.detail["code"],
+            "RESERVATION_CONFLICT",
+        )
+        self.assertEqual(self._counts(), (1, 1))
+
+    def test_adjacent_bookings_are_allowed(self):
+        self._book()
+        self._book(
+            start=END,
+            end=END + timedelta(hours=1),
+        )
+
+        self.assertEqual(self._counts(), (2, 2))
+
+    def test_same_time_on_different_resources_is_allowed(self):
+        self._book()
+
+        self.lookup.return_value = self.service.BookingResource(
+            id=2,
+            status="ACTIVE",
+            kind="ROOM",
+        )
+        self._book(resource_id=2)
+
+        self.assertEqual(self._counts(), (2, 2))
+
+    def test_invalid_times_create_no_records(self):
+        cases = [
+            (
+                START.replace(tzinfo=None),
+                END.replace(tzinfo=None),
+                "INVALID_TIME_RANGE",
+            ),
+            (START, START, "INVALID_TIME_RANGE"),
+            (
+                NOW - timedelta(hours=1),
+                NOW,
+                "INVALID_TIME_RANGE",
+            ),
+            (
+                START,
+                START + timedelta(minutes=14),
+                "DURATION_OUT_OF_RANGE",
+            ),
+            (
+                START,
+                START + timedelta(minutes=121),
+                "DURATION_OUT_OF_RANGE",
+            ),
+            (
+                NOW + timedelta(days=8),
+                NOW + timedelta(days=8, hours=1),
+                "OUTSIDE_BOOKING_WINDOW",
+            ),
+        ]
+
+        for start, end, code in cases:
+            with self.subTest(code=code, start=start):
+                with self.assertRaises(HTTPException) as error:
+                    self._book(start=start, end=end)
+
+                self.assertEqual(
+                    error.exception.status_code, 422
+                )
+                self.assertEqual(
+                    error.exception.detail["code"], code
+                )
+                self.assertEqual(self._counts(), (0, 0))
+
+    def test_missing_or_inactive_resources_create_no_records(self):
+        cases = [
+            (None, 404, "RESOURCE_NOT_FOUND"),
+            (
+                self.service.BookingResource(
+                    id=1,
+                    status="INACTIVE",
+                    kind="ROOM",
+                ),
+                409,
+                "RESOURCE_UNAVAILABLE",
+            ),
+        ]
+
+        for resource, status_code, code in cases:
+            with self.subTest(code=code):
+                self.lookup.return_value = resource
+
+                with self.assertRaises(HTTPException) as error:
+                    self._book()
+
+                self.assertEqual(
+                    error.exception.status_code, status_code
+                )
+                self.assertEqual(
+                    error.exception.detail["code"], code
+                )
+                self.assertEqual(self._counts(), (0, 0))
+
+    def test_simultaneous_overlaps_have_one_winner(self):
+        barrier = Barrier(2)
+        original_check = self.service._blocking_booking
+
+        def synchronized_check(*args):
+            result = original_check(*args)
+
+            # Both requests complete the initial overlap check
+            # before either starts saving.
+            if result is None:
+                barrier.wait(timeout=10)
+
+            return result
+
+        def attempt():
+            try:
+                self._book()
+                return "booked"
+            except HTTPException as error:
+                if (
+                    error.status_code == 409
+                    and error.detail["code"]
+                    == "RESERVATION_CONFLICT"
+                ):
+                    return "conflict"
+                raise
+
+        with patch.object(
+            self.service,
+            "_blocking_booking",
+            side_effect=synchronized_check,
+        ):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                futures = [
+                    executor.submit(attempt)
+                    for _ in range(2)
+                ]
+                results = [
+                    future.result(timeout=30)
+                    for future in futures
+                ]
+
+        self.assertEqual(
+            sorted(results), ["booked", "conflict"]
+        )
+        self.assertEqual(self._counts(), (1, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,67 @@
+"""Preserve the existing booking API's request and response formats."""
+
+from datetime import datetime
+from typing import TYPE_CHECKING, Annotated
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt
+from pydantic.alias_generators import to_camel
+
+if TYPE_CHECKING:
+    from app.models import Reservation
+
+# Reject IDs that cannot fit in PostgreSQL's bigint columns.
+MAX_RESOURCE_ID = 9223372036854775807
+
+
+def _iso_string(value: object) -> object:
+    """Accept ISO timestamp strings without coercing numbers into timestamps."""
+    if isinstance(value, datetime):
+        return value  # Allow internal/test construction with datetime objects.
+    if not isinstance(value, str):
+        raise ValueError("must be an ISO 8601 timestamp string")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        # The booking service separately rejects timestamps without a UTC offset.
+        raise ValueError("must be an ISO 8601 timestamp string") from None
+
+
+IsoDateTime = Annotated[datetime, BeforeValidator(_iso_string)]
+
+
+class ReservationCreateBody(BaseModel):
+    """Validate the request shape before the service applies booking rules."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    # StrictInt rejects booleans, floats, and strings instead of converting them.
+    resource_id: StrictInt = Field(alias="resourceId", gt=0, le=MAX_RESOURCE_ID)
+    start_time: IsoDateTime = Field(alias="startTime")
+    end_time: IsoDateTime = Field(alias="endTime")
+
+
+class ReservationCreated(BaseModel):
+    """Describe the existing 201 response, with camelCase keys and string IDs."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    id: str
+    user_id: str
+    resource_id: str
+    start_time: datetime
+    end_time: datetime
+    status: str
+    created_at: datetime
+
+
+def reservation_json(reservation: "Reservation") -> dict[str, str]:
+    """Convert a saved reservation into the frontend's existing JSON format."""
+    return {
+        "id": str(reservation.id),
+        "userId": str(reservation.user_id),
+        "resourceId": str(reservation.resource_id),
+        "startTime": reservation.start_time.isoformat(),
+        "endTime": reservation.end_time.isoformat(),
+        "status": reservation.status,
+        "createdAt": reservation.created_at.isoformat(),
+    }
