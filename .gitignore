@@ -62,8 +62,9 @@ coverage/
 # Local database data
 postgres_data/
 
-# Local product requirements
-docs/
+# Local product requirements (exception: docs/ai-dev-reports is committed — professor's AI usage reports)
+docs/*
+!docs/ai-dev-reports/
 
 # Large media files
 *.mp4
