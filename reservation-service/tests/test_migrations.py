@@ -1,0 +1,250 @@
+"""PostgreSQL checkpoint checks, isolated in a temporary schema.
+
+Set MIGRATION_TEST_DATABASE_URL to run; no extra test dependencies are required.
+"""
+
+import os
+import subprocess
+import sys
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from threading import Barrier
+from unittest.mock import patch
+from uuid import uuid4
+
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+ROOT = Path(__file__).resolve().parents[1]
+START = datetime(2030, 1, 6, 14, tzinfo=UTC)
+END = START + timedelta(hours=1)
+
+
+class ReservationMigrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        database_url = os.getenv("MIGRATION_TEST_DATABASE_URL")
+        if not database_url:
+            raise unittest.SkipTest("Set MIGRATION_TEST_DATABASE_URL to run PostgreSQL checks")
+        cls.admin = create_engine(database_url)
+        cls.addClassCleanup(cls.admin.dispose)
+        cls.schema = f"test_reservation_{uuid4().hex}"
+        with cls.admin.begin() as connection:
+            connection.execute(text(f'CREATE SCHEMA "{cls.schema}"'))
+        cls.addClassCleanup(cls._drop_schema)
+        url = make_url(database_url).update_query_dict(
+            {"options": f"-csearch_path={cls.schema},public"}
+        )
+        cls.database_url = url.render_as_string(hide_password=False)
+        cls.engine = create_engine(url)
+        cls.addClassCleanup(cls.engine.dispose)
+        cls._migrate("upgrade", "head")
+        with patch.dict(os.environ, {"DATABASE_URL": cls.database_url}):
+            from app.core.db import Base
+            from app.models import Reservation, ResourceAllocation
+
+        cls.Base = Base
+        cls.Reservation = Reservation
+        cls.ResourceAllocation = ResourceAllocation
+
+    @classmethod
+    def _drop_schema(cls):
+        with cls.admin.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{cls.schema}" CASCADE'))
+
+    @classmethod
+    def _migrate(cls, *args):
+        result = subprocess.run(
+            [sys.executable, "-m", "alembic", "-c", str(ROOT / "alembic.ini"), *args],
+            cwd=ROOT,
+            env={**os.environ, "DATABASE_URL": cls.database_url},
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode:
+            raise AssertionError(result.stderr)
+
+    def setUp(self):
+        with self.engine.begin() as connection:
+            connection.execute(text("TRUNCATE resource_allocations, reservations RESTART IDENTITY"))
+
+    def _booking(self, resource_id=1, start=START, end=END):
+        reservation = self.Reservation(
+            user_id=7, resource_id=resource_id, start_time=start, end_time=end,
+            checkin_deadline=start + timedelta(minutes=15),
+            updated_at=datetime(2000, 1, 1, tzinfo=UTC),
+        )
+        reservation.allocation = self.ResourceAllocation(
+            resource_id=resource_id, start_time=start, end_time=end,
+        )
+        return reservation
+
+    def _save_booking(self):
+        with Session(self.engine) as session:
+            reservation = self._booking()
+            session.add(reservation)
+            session.commit()
+            return reservation.id
+
+    def test_schema_matches_models_and_has_only_service_tables(self):
+        inspector = inspect(self.engine)
+        self.assertEqual(
+            set(inspector.get_table_names()),
+            {"reservations", "resource_allocations", "alembic_version"},
+        )
+        with self.engine.connect() as connection:
+            context = MigrationContext.configure(connection, opts={"compare_server_default": True})
+            self.assertEqual(compare_metadata(context, self.Base.metadata), [])
+            constraints = connection.execute(text(
+                "SELECT conname FROM pg_constraint WHERE connamespace = "
+                "current_schema()::regnamespace"
+            )).scalars().all()
+        self.assertIn("ex_resource_allocations_no_overlap", constraints)
+        for table in ("reservations", "resource_allocations"):
+            columns = inspector.get_columns(table)
+            identity = next(column for column in columns if column["name"] == "id")
+            self.assertTrue(identity["identity"]["always"])
+            self.assertTrue(all(
+                fk["referred_table"] == "reservations" for fk in inspector.get_foreign_keys(table)
+            ))
+
+    def test_orm_relationship_defaults_and_deadline_round_trip(self):
+        reservation_id = self._save_booking()
+        with Session(self.engine) as session:
+            reservation = session.get(self.Reservation, reservation_id)
+            self.assertEqual(reservation.status, "CONFIRMED")
+            self.assertEqual(reservation.checkin_deadline, START + timedelta(minutes=15))
+            self.assertEqual(reservation.allocation.reservation_id, reservation_id)
+            self.assertIsNotNone(reservation.created_at.tzinfo)
+
+    def test_overlap_rolls_back_the_entire_booking(self):
+        self._save_booking()
+        with self.assertRaises(IntegrityError) as error:
+            with Session(self.engine) as session:
+                session.add(self._booking(start=START + timedelta(minutes=30)))
+                session.commit()
+        self.assertEqual(error.exception.orig.diag.constraint_name, "ex_resource_allocations_no_overlap")
+        with self.engine.connect() as connection:
+            for table in ("reservations", "resource_allocations"):
+                self.assertEqual(connection.scalar(text(f"SELECT count(*) FROM {table}")), 1)
+
+    def test_adjacent_bookings_and_different_resources_are_allowed(self):
+        with Session(self.engine) as session:
+            session.add_all([
+                self._booking(), self._booking(start=END, end=END + timedelta(hours=1)),
+                self._booking(resource_id=2),
+            ])
+            session.commit()
+
+    def test_partial_release_and_cancellation_are_rejected(self):
+        self._save_booking()
+        for statement in (
+            "DELETE FROM resource_allocations",
+            "UPDATE resource_allocations SET released_at = now()",
+            "UPDATE reservations SET status = 'CANCELLED', cancelled_at = now()",
+        ):
+            with self.subTest(statement=statement), self.assertRaises(IntegrityError) as error:
+                with self.engine.begin() as connection:
+                    connection.execute(text(statement))
+            self.assertEqual(error.exception.orig.diag.constraint_name, "ck_reservations_allocation_state")
+
+    def test_atomic_cancellation_preserves_history_and_allows_rebooking(self):
+        reservation_id = self._save_booking()
+        with self.engine.begin() as connection:
+            connection.execute(text(
+                "UPDATE reservations SET status = 'CANCELLED', "
+                "cancelled_at = now(), released_at = now()"
+            ))
+            connection.execute(text("UPDATE resource_allocations SET released_at = now()"))
+        self._save_booking()
+        with Session(self.engine) as session:
+            original = session.get(self.Reservation, reservation_id)
+            self.assertEqual(original.status, "CANCELLED")
+            self.assertIsNotNone(original.allocation.released_at)
+            self.assertGreater(original.updated_at, datetime(2000, 1, 1, tzinfo=UTC))
+
+    def test_mismatched_resource_or_time_is_rejected(self):
+        self._save_booking()
+        for change in ("resource_id = 2", "start_time = start_time + interval '1 minute'"):
+            with self.subTest(change=change), self.assertRaises(IntegrityError) as error:
+                with self.engine.begin() as connection:
+                    connection.execute(text(f"UPDATE resource_allocations SET {change}"))
+            self.assertEqual(error.exception.orig.diag.constraint_name, "fk_resource_allocations_reservation")
+
+    def test_status_time_and_timestamp_constraints(self):
+        self._save_booking()
+        changes = {
+            "status = 'INVALID'": "ck_reservations_status",
+            "end_time = start_time": "ck_reservations_time_order",
+            "end_time = 'infinity'": "ck_reservations_finite_times",
+            "status = 'CANCELLED'": "ck_reservations_cancelled_at",
+            "status = 'NO_SHOW'": "ck_reservations_no_show_at",
+            "status = 'COMPLETED'": "ck_reservations_completed_at",
+        }
+        for change, constraint in changes.items():
+            with self.subTest(change=change), self.assertRaises(IntegrityError) as error:
+                with self.engine.begin() as connection:
+                    connection.execute(text(f"UPDATE reservations SET {change}"))
+            self.assertEqual(error.exception.orig.diag.constraint_name, constraint)
+
+    def test_no_show_timestamp_and_stored_deadline_are_preserved(self):
+        self._save_booking()
+        with self.engine.begin() as connection:
+            connection.execute(text(
+                "UPDATE reservations SET status = 'NO_SHOW', no_show_at = now(), released_at = now()"
+            ))
+            connection.execute(text("UPDATE resource_allocations SET released_at = now()"))
+        with self.assertRaises(IntegrityError) as error:
+            with self.engine.begin() as connection:
+                connection.execute(text("UPDATE reservations SET no_show_at = no_show_at + interval '1 second'"))
+        self.assertEqual(error.exception.orig.diag.constraint_name, "ck_reservations_no_show_preserved")
+        with self.engine.connect() as connection:
+            self.assertEqual(
+                connection.scalar(text("SELECT checkin_deadline FROM reservations")),
+                START + timedelta(minutes=15),
+            )
+
+    def test_concurrent_overlap_has_exactly_one_winner(self):
+        barrier = Barrier(2)
+
+        def attempt():
+            try:
+                with self.engine.begin() as connection:
+                    connection.execute(text("SET LOCAL statement_timeout = '10s'"))
+                    reservation_id = connection.scalar(text(
+                        "INSERT INTO reservations (user_id, resource_id, start_time, end_time) "
+                        "VALUES (7, 1, :start, :end) RETURNING id"
+                    ), {"start": START, "end": END})
+                    barrier.wait(timeout=10)
+                    connection.execute(text(
+                        "INSERT INTO resource_allocations "
+                        "(reservation_id, resource_id, start_time, end_time) "
+                        "VALUES (:id, 1, :start, :end)"
+                    ), {"id": reservation_id, "start": START, "end": END})
+                return "booked"
+            except IntegrityError as error:
+                if error.orig.diag.constraint_name != "ex_resource_allocations_no_overlap":
+                    raise
+                return "conflict"
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(lambda _: attempt(), range(2)))
+        self.assertEqual(sorted(results), ["booked", "conflict"])
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.scalar(text("SELECT count(*) FROM reservations")), 1)
+
+    def test_z_downgrade_and_upgrade_are_repeatable(self):
+        self._migrate("downgrade", "base")
+        self.assertEqual(inspect(self.engine).get_table_names(), ["alembic_version"])
+        self._migrate("upgrade", "head")
+        self.test_schema_matches_models_and_has_only_service_tables()
+
+
+if __name__ == "__main__":
+    unittest.main()
