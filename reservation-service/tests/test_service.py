@@ -120,7 +120,7 @@ class BookingServiceTests(unittest.TestCase):
         )
         clock.now.return_value = NOW
 
-    def _book(self, *, start=START, end=END, resource_id=1):
+    def _book(self, *, start=START, end=END, resource_id=1, user_id=7):
         from app.modules.reservations.schemas import (
             ReservationCreateBody,
         )
@@ -134,11 +134,63 @@ class BookingServiceTests(unittest.TestCase):
         with Session(self.engine) as session:
             return self.service.create_reservation(
                 session,
-                user_id=7,
+                user_id=user_id,
                 data=body,
                 get_resource=self.lookup,
                 settings=self.settings,
             )
+
+    def test_personal_list_excludes_other_users(self):
+        own = self._book()
+        self._book(start=END, end=END + timedelta(hours=1), user_id=8)
+
+        with Session(self.engine) as session:
+            reservations = self.service.list_personal_reservations(session, 7)
+            self.assertEqual([str(row.id) for row in reservations], [own["id"]])
+
+    def test_personal_list_retains_terminal_history_in_deterministic_order(self):
+        with patch.object(self.service, "datetime") as clock:
+            clock.now.return_value = NOW - timedelta(days=3)
+            cancelled = self._book(
+                start=NOW - timedelta(days=2),
+                end=NOW - timedelta(days=2) + timedelta(hours=1),
+            )
+        no_show = self._book()
+        self.lookup.return_value = self.service.BookingResource(
+            id=2, status="ACTIVE", kind="ROOM"
+        )
+        confirmed = self._book(resource_id=2)
+
+        with self.engine.begin() as connection:
+            for booking, status, timestamp in (
+                (cancelled, "CANCELLED", "cancelled_at"),
+                (no_show, "NO_SHOW", "no_show_at"),
+            ):
+                connection.execute(text(
+                    f"UPDATE reservations SET status = :status, {timestamp} = :now, "
+                    "released_at = :now WHERE id = :id"
+                ), {"status": status, "now": NOW, "id": int(booking["id"])})
+                connection.execute(text(
+                    "UPDATE resource_allocations SET released_at = :now "
+                    "WHERE reservation_id = :id"
+                ), {"now": NOW, "id": int(booking["id"])})
+
+        with Session(self.engine) as session:
+            reservations = self.service.list_personal_reservations(session, 7)
+            self.assertEqual(
+                [str(row.id) for row in reservations],
+                [confirmed["id"], no_show["id"], cancelled["id"]],
+            )
+            self.assertEqual(
+                [row.status for row in reservations],
+                ["CONFIRMED", "NO_SHOW", "CANCELLED"],
+            )
+
+    def test_personal_list_is_empty_for_user_without_reservations(self):
+        self._book(user_id=8)
+
+        with Session(self.engine) as session:
+            self.assertEqual(self.service.list_personal_reservations(session, 7), [])
 
     def _counts(self):
         with self.engine.connect() as connection:
