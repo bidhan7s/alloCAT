@@ -246,6 +246,32 @@ class BookingServiceTests(unittest.TestCase):
         self.assertIsNone(deadline)
         self.assertEqual(self._counts(), (1, 1))
 
+    def test_equipment_booking_is_excluded_from_overdue_checkins(self):
+        self.lookup.return_value = self.service.BookingResource(
+            id=1,
+            status="ACTIVE",
+            kind="EQUIPMENT",
+        )
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+        self.assertIsNone(deadline)
+
+        from app.modules.reservations.overdue import find_overdue_checkins
+
+        with Session(self.engine) as session:
+            overdue_ids = [
+                reservation.id for reservation in find_overdue_checkins(
+                    session, END + timedelta(days=1)
+                )
+            ]
+
+        self.assertEqual(overdue_ids, [])
+
     def test_overlap_returns_conflict_without_extra_records(self):
         self._book()
 
