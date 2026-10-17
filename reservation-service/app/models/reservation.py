@@ -21,6 +21,7 @@ from app.core.db import Base
 
 if TYPE_CHECKING:
     from app.models.allocation import ResourceAllocation
+    from app.models.check_in import CheckIn
 
 RESERVATION_STATUSES = (
     "CONFIRMED",
@@ -62,6 +63,9 @@ class Reservation(Base):
 
     allocation: Mapped["ResourceAllocation | None"] = relationship(
         back_populates="reservation", passive_deletes="all"
+    )
+    check_in: Mapped["CheckIn | None"] = relationship(
+        back_populates="reservation", uselist=False, passive_deletes="all"
     )
 
     __table_args__ = (

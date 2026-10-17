@@ -72,7 +72,9 @@ class ReservationMigrationTests(unittest.TestCase):
 
     def setUp(self):
         with self.engine.begin() as connection:
-            connection.execute(text("TRUNCATE resource_allocations, reservations RESTART IDENTITY"))
+            connection.execute(text(
+                "TRUNCATE check_ins, resource_allocations, reservations RESTART IDENTITY"
+            ))
 
     def _booking(self, resource_id=1, start=START, end=END):
         reservation = self.Reservation(
@@ -96,7 +98,7 @@ class ReservationMigrationTests(unittest.TestCase):
         inspector = inspect(self.engine)
         self.assertEqual(
             set(inspector.get_table_names()),
-            {"reservations", "resource_allocations", "alembic_version"},
+            {"reservations", "resource_allocations", "check_ins", "alembic_version"},
         )
         with self.engine.connect() as connection:
             context = MigrationContext.configure(connection, opts={"compare_server_default": True})
@@ -106,7 +108,7 @@ class ReservationMigrationTests(unittest.TestCase):
                 "current_schema()::regnamespace"
             )).scalars().all()
         self.assertIn("ex_resource_allocations_no_overlap", constraints)
-        for table in ("reservations", "resource_allocations"):
+        for table in ("reservations", "resource_allocations", "check_ins"):
             columns = inspector.get_columns(table)
             identity = next(column for column in columns if column["name"] == "id")
             self.assertTrue(identity["identity"]["always"])
