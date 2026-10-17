@@ -125,6 +125,31 @@ class ReservationMigrationTests(unittest.TestCase):
             self.assertEqual(reservation.allocation.reservation_id, reservation_id)
             self.assertIsNotNone(reservation.created_at.tzinfo)
 
+    def test_additive_migration_preserves_existing_booking_storage(self):
+        self._migrate("downgrade", "0001_reservation_storage")
+        reservation_id = self._save_booking()
+
+        self._migrate("upgrade", "head")
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT reservation_id, resource_id, start_time, end_time, released_at "
+                "FROM resource_allocations WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+            check_in_count = connection.scalar(text("SELECT count(*) FROM check_ins"))
+
+        self.assertEqual(reservation.status, "CONFIRMED")
+        self.assertEqual(reservation.checkin_deadline, START + timedelta(minutes=15))
+        self.assertEqual(allocation.reservation_id, reservation_id)
+        self.assertEqual(allocation.resource_id, 1)
+        self.assertEqual(allocation.start_time, START)
+        self.assertEqual(allocation.end_time, END)
+        self.assertIsNone(allocation.released_at)
+        self.assertEqual(check_in_count, 0)
+
     def test_overlap_rolls_back_the_entire_booking(self):
         self._save_booking()
         with self.assertRaises(IntegrityError) as error:
