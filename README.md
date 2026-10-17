@@ -39,7 +39,7 @@ Allocat is a web application for students who need access to limited campus reso
 
 Campus resources can remain unused when reservation holders fail to arrive, even while other students are waiting. The wider project aims to recover that unused time through QR check-in, a 15-minute grace period, automatic no-show release, and waitlists. Sprint 1 establishes the authentication, catalog, and booking foundation for those later workflows.
 
-The application uses one FastAPI backend organized into modules, a React frontend, and PostgreSQL. All demo accounts and catalog data are fictional; the project does not depend on university production systems.
+The application uses a modular FastAPI backend, a separately runnable FastAPI Waitlist service, a React frontend, and PostgreSQL. The Waitlist service asks the backend to validate bearer tokens and resolve current account status and role. All demo accounts and catalog data are fictional; the project does not depend on university production systems.
 
 ## Sprint 1 Features
 
@@ -66,13 +66,13 @@ QR check-in, automatic no-show release, personal reservation management/cancella
 | React 19, TypeScript, React Router | Frontend pages, routing, and typed components       |
 | Vite 7, Tailwind CSS 4             | Development server, production build, and styling   |
 | TanStack Query                     | Catalog requests, caching, and server state         |
-| Python 3.12, FastAPI, Pydantic     | Backend API, request validation, and configuration  |
+| Python 3.12, FastAPI, Pydantic     | Backend and Waitlist APIs, request validation, and configuration |
 | SQLAlchemy 2, Psycopg              | Database models, queries, and transactions          |
 | PostgreSQL 16                      | Persistent data and reservation overlap constraints |
 | Alembic                            | Versioned database schema migrations                |
 | PyJWT, Argon2id                    | Access-token authentication and password hashing    |
 | Faker                              | Repeatable fictional demo data                      |
-| Docker and Docker Compose          | Local frontend, backend, and database environment   |
+| Docker and Docker Compose          | Local frontend, backend, Waitlist, and database environment |
 | Pytest, Vitest, Testing Library    | Backend, frontend, and integration tests            |
 | Ruff, ESLint, TypeScript compiler  | Lint and type checks                                |
 | Bitbucket and Bitbucket Pipelines  | Source control and automated checks                 |
@@ -93,6 +93,11 @@ allocat/
     tests/              Backend unit, API, migration, and PostgreSQL tests
     requirements.lock   Pinned Python dependencies
     Dockerfile
+  waitlist/
+    app/                Waitlist service, account verification, and health checks
+    requirements.lock   Pinned Python dependencies
+    Dockerfile
+    .env.example        Standalone service environment template
   frontend/
     src/
       features/         Authentication, catalog, and reservation UI
@@ -148,8 +153,13 @@ docker compose run --rm backend python -m app.seed
 | Interactive API documentation | [http://localhost:8000/docs](http://localhost:8000/docs)                 |
 | Liveness                      | [http://localhost:8000/health/live](http://localhost:8000/health/live)   |
 | Database readiness            | [http://localhost:8000/health/ready](http://localhost:8000/health/ready) |
+| Waitlist service              | [http://localhost:8001](http://localhost:8001)                           |
+| Waitlist liveness             | [http://localhost:8001/health/live](http://localhost:8001/health/live) |
+| Waitlist database readiness   | [http://localhost:8001/health/ready](http://localhost:8001/health/ready) |
 
 Vite proxies frontend `/api` requests to the backend. Stop the stack with `docker compose down`; the database volume is retained.
+
+To start only the Waitlist service and its dependencies in Compose, run `docker compose up --build db backend waitlist` from the repository root. For standalone development, copy `waitlist/.env.example` to `waitlist/.env`, install `waitlist/requirements.lock`, and run `uvicorn app.main:app --host 0.0.0.0 --port 8001` from `waitlist/`. `WAITLIST_DATABASE_URL` must point to PostgreSQL and `WAITLIST_BACKEND_API_URL` to the backend origin. The authenticated `GET /api/v1/waitlist/me` endpoint demonstrates the account check; every request forwards its bearer token to backend `GET /api/v1/users/me`. The backend owns token validation and active-account checking, and the Waitlist service requires the returned role to be `student`. Backend outages or unusable responses return a retryable `503` with `Retry-After`; no JWT signing secret is copied into the Waitlist service.
 
 For databases created before the Sprint 1 resource-schema corrections, read [the existing-database migration notes](specs/scrum-56-resource-migrations.md#migration-ordering-and-existing-databases). An `alembic upgrade head` alone does not convert a database that already applied the older versions of those edited migrations.
 
@@ -488,6 +498,7 @@ docker compose run --rm frontend npm run build
 docker compose run --rm backend ruff check app tests
 docker compose run --rm backend pytest
 docker compose run --rm backend alembic upgrade head
+docker compose run --rm waitlist pytest
 ```
 
 To include real PostgreSQL integration, migration, and concurrency tests against the local Compose database:
