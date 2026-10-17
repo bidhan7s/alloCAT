@@ -13,7 +13,13 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.models import Reservation, ResourceAllocation
 from app.modules.reservations.errors import reservation_error
-from app.modules.reservations.schemas import ReservationCreateBody, reservation_json
+from app.modules.reservations.schemas import (
+    PersonalReservation,
+    PersonalReservationsResponse,
+    ReservationCreateBody,
+    ReservationResourceSummary,
+    reservation_json,
+)
 
 MIN_DURATION_MINUTES = 15
 CHECKIN_GRACE_MINUTES = 15
@@ -27,6 +33,45 @@ def list_personal_reservations(db: Session, user_id: int) -> list[Reservation]:
         .order_by(Reservation.start_time.desc(), Reservation.id.desc())
     )
     return list(db.scalars(statement).all())
+
+
+def get_personal_reservations(
+    db: Session,
+    user_id: int,
+    *,
+    get_resource: Callable[[int], ReservationResourceSummary | None],
+) -> PersonalReservationsResponse:
+    """Enrich owner history using resource summaries supplied by the API adapter.
+
+    The lookup returns None only for a confirmed missing resource and raises a
+    retryable service error when the resource API is unavailable.
+    """
+    reservations = list_personal_reservations(db, user_id)
+    resources: dict[int, ReservationResourceSummary | None] = {}
+    items: list[PersonalReservation] = []
+
+    for reservation in reservations:
+        resource_id = reservation.resource_id
+        if resource_id not in resources:
+            resource = get_resource(resource_id)
+            if resource is not None and resource.id != str(resource_id):
+                raise reservation_error(
+                    503,
+                    "RESOURCE_SERVICE_UNAVAILABLE",
+                    "Resource information is unavailable. Please try again.",
+                )
+            resources[resource_id] = resource
+
+        items.append(PersonalReservation(
+            id=str(reservation.id),
+            resource_id=str(resource_id),
+            resource=resources[resource_id],
+            start_time=reservation.start_time.astimezone(UTC),
+            end_time=reservation.end_time.astimezone(UTC),
+            status=reservation.status,
+        ))
+
+    return PersonalReservationsResponse(items=items)
 
 
 @dataclass(frozen=True)
