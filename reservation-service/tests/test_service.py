@@ -166,6 +166,164 @@ class BookingServiceTests(unittest.TestCase):
         )
         self.lookup.assert_called_once_with(1)
 
+    def test_overdue_checkin_query_includes_deadline_boundary(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.overdue import find_overdue_checkins
+
+        with Session(self.engine) as session:
+            self.assertEqual(
+                [reservation.id for reservation in find_overdue_checkins(
+                    session, deadline - timedelta(microseconds=1)
+                )],
+                [],
+            )
+            self.assertEqual(
+                [reservation.id for reservation in find_overdue_checkins(
+                    session, deadline
+                )],
+                [reservation_id],
+            )
+            self.assertEqual(
+                [reservation.id for reservation in find_overdue_checkins(
+                    session, deadline + timedelta(microseconds=1)
+                )],
+                [reservation_id],
+            )
+
+    def test_overdue_checkin_query_excludes_active_reservation(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.overdue import find_overdue_checkins
+
+        with Session(self.engine) as session:
+            self.assertEqual(
+                [reservation.id for reservation in find_overdue_checkins(
+                    session, deadline
+                )],
+                [reservation_id],
+            )
+
+        with self.engine.begin() as connection:
+            connection.execute(
+                text("UPDATE reservations SET status = 'ACTIVE' WHERE id = :id"),
+                {"id": reservation_id},
+            )
+
+        with Session(self.engine) as session:
+            self.assertEqual(
+                [reservation.id for reservation in find_overdue_checkins(
+                    session, deadline
+                )],
+                [],
+            )
+
+    def test_overdue_checkin_query_excludes_cancelled_reservation(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.overdue import find_overdue_checkins
+
+        with Session(self.engine) as session:
+            self.assertEqual(
+                [reservation.id for reservation in find_overdue_checkins(
+                    session, deadline
+                )],
+                [reservation_id],
+            )
+
+        with self.engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE reservations "
+                    "SET status = 'CANCELLED', cancelled_at = now(), released_at = now() "
+                    "WHERE id = :id"
+                ),
+                {"id": reservation_id},
+            )
+            connection.execute(
+                text(
+                    "UPDATE resource_allocations "
+                    "SET released_at = now() "
+                    "WHERE reservation_id = :id"
+                ),
+                {"id": reservation_id},
+            )
+
+        with Session(self.engine) as session:
+            self.assertEqual(
+                [reservation.id for reservation in find_overdue_checkins(
+                    session, deadline
+                )],
+                [],
+            )
+
+    def test_overdue_checkin_query_excludes_no_show_reservation(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.overdue import find_overdue_checkins
+
+        with Session(self.engine) as session:
+            self.assertEqual(
+                [reservation.id for reservation in find_overdue_checkins(
+                    session, deadline
+                )],
+                [reservation_id],
+            )
+
+        with self.engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE reservations "
+                    "SET status = 'NO_SHOW', no_show_at = :no_show_at, released_at = :released_at "
+                    "WHERE id = :id"
+                ),
+                {
+                    "id": reservation_id,
+                    "no_show_at": deadline,
+                    "released_at": deadline,
+                },
+            )
+            connection.execute(
+                text(
+                    "UPDATE resource_allocations "
+                    "SET released_at = :released_at "
+                    "WHERE reservation_id = :id"
+                ),
+                {"id": reservation_id, "released_at": deadline},
+            )
+
+        with Session(self.engine) as session:
+            self.assertEqual(
+                [reservation.id for reservation in find_overdue_checkins(
+                    session, deadline
+                )],
+                [],
+            )
+
     def test_equipment_has_no_checkin_deadline(self):
         self.lookup.return_value = self.service.BookingResource(
             id=1,
@@ -181,6 +339,32 @@ class BookingServiceTests(unittest.TestCase):
             ))
         self.assertIsNone(deadline)
         self.assertEqual(self._counts(), (1, 1))
+
+    def test_equipment_booking_is_excluded_from_overdue_checkins(self):
+        self.lookup.return_value = self.service.BookingResource(
+            id=1,
+            status="ACTIVE",
+            kind="EQUIPMENT",
+        )
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+        self.assertIsNone(deadline)
+
+        from app.modules.reservations.overdue import find_overdue_checkins
+
+        with Session(self.engine) as session:
+            overdue_ids = [
+                reservation.id for reservation in find_overdue_checkins(
+                    session, END + timedelta(days=1)
+                )
+            ]
+
+        self.assertEqual(overdue_ids, [])
 
     def test_overlap_returns_conflict_without_extra_records(self):
         self._book()
