@@ -146,7 +146,7 @@ class ReservationMigrationTests(unittest.TestCase):
             self.assertEqual(stored.reservation.id, reservation_id)
             self.assertEqual(stored.method, "QR")
 
-        with self.assertRaises(IntegrityError):
+        with self.assertRaises(IntegrityError) as error:
             with Session(self.engine) as session:
                 session.add(self.CheckIn(
                     reservation_id=reservation_id,
@@ -154,6 +154,10 @@ class ReservationMigrationTests(unittest.TestCase):
                     method="QR",
                 ))
                 session.commit()
+        self.assertEqual(
+            error.exception.orig.diag.constraint_name,
+            "uq_check_ins_reservation_id",
+        )
 
         with self.engine.connect() as connection:
             self.assertEqual(
