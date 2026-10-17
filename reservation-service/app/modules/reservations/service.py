@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import HTTPException
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -17,6 +17,16 @@ from app.modules.reservations.schemas import ReservationCreateBody, reservation_
 
 MIN_DURATION_MINUTES = 15
 CHECKIN_GRACE_MINUTES = 15
+
+
+def list_personal_reservations(db: Session, user_id: int) -> list[Reservation]:
+    """Return all history for the trusted current user, newest start first."""
+    statement = (
+        select(Reservation)
+        .where(Reservation.user_id == user_id)
+        .order_by(Reservation.start_time.desc(), Reservation.id.desc())
+    )
+    return list(db.scalars(statement).all())
 
 
 @dataclass(frozen=True)
