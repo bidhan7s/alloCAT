@@ -166,6 +166,37 @@ class BookingServiceTests(unittest.TestCase):
         )
         self.lookup.assert_called_once_with(1)
 
+    def test_overdue_checkin_query_includes_deadline_boundary(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.overdue import find_overdue_checkins
+
+        with Session(self.engine) as session:
+            self.assertEqual(
+                [reservation.id for reservation in find_overdue_checkins(
+                    session, deadline - timedelta(microseconds=1)
+                )],
+                [],
+            )
+            self.assertEqual(
+                [reservation.id for reservation in find_overdue_checkins(
+                    session, deadline
+                )],
+                [reservation_id],
+            )
+            self.assertEqual(
+                [reservation.id for reservation in find_overdue_checkins(
+                    session, deadline + timedelta(microseconds=1)
+                )],
+                [reservation_id],
+            )
+
     def test_equipment_has_no_checkin_deadline(self):
         self.lookup.return_value = self.service.BookingResource(
             id=1,
