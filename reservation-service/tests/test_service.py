@@ -91,7 +91,7 @@ class BookingServiceTests(unittest.TestCase):
         # Empty only this test suite's temporary tables.
         with self.engine.begin() as connection:
             connection.execute(text(
-                "TRUNCATE resource_allocations, reservations "
+                "TRUNCATE check_ins, resource_allocations, reservations "
                 "RESTART IDENTITY"
             ))
 

@@ -47,9 +47,10 @@ class ReservationMigrationTests(unittest.TestCase):
         cls._migrate("upgrade", "head")
         with patch.dict(os.environ, {"DATABASE_URL": cls.database_url}):
             from app.core.db import Base
-            from app.models import Reservation, ResourceAllocation
+            from app.models import CheckIn, Reservation, ResourceAllocation
 
         cls.Base = Base
+        cls.CheckIn = CheckIn
         cls.Reservation = Reservation
         cls.ResourceAllocation = ResourceAllocation
 
@@ -72,7 +73,9 @@ class ReservationMigrationTests(unittest.TestCase):
 
     def setUp(self):
         with self.engine.begin() as connection:
-            connection.execute(text("TRUNCATE resource_allocations, reservations RESTART IDENTITY"))
+            connection.execute(text(
+                "TRUNCATE check_ins, resource_allocations, reservations RESTART IDENTITY"
+            ))
 
     def _booking(self, resource_id=1, start=START, end=END):
         reservation = self.Reservation(
@@ -96,7 +99,7 @@ class ReservationMigrationTests(unittest.TestCase):
         inspector = inspect(self.engine)
         self.assertEqual(
             set(inspector.get_table_names()),
-            {"reservations", "resource_allocations", "alembic_version"},
+            {"reservations", "resource_allocations", "check_ins", "alembic_version"},
         )
         with self.engine.connect() as connection:
             context = MigrationContext.configure(connection, opts={"compare_server_default": True})
@@ -106,7 +109,7 @@ class ReservationMigrationTests(unittest.TestCase):
                 "current_schema()::regnamespace"
             )).scalars().all()
         self.assertIn("ex_resource_allocations_no_overlap", constraints)
-        for table in ("reservations", "resource_allocations"):
+        for table in ("reservations", "resource_allocations", "check_ins"):
             columns = inspector.get_columns(table)
             identity = next(column for column in columns if column["name"] == "id")
             self.assertTrue(identity["identity"]["always"])
@@ -122,6 +125,70 @@ class ReservationMigrationTests(unittest.TestCase):
             self.assertEqual(reservation.checkin_deadline, START + timedelta(minutes=15))
             self.assertEqual(reservation.allocation.reservation_id, reservation_id)
             self.assertIsNotNone(reservation.created_at.tzinfo)
+
+    def test_check_in_is_unique_per_reservation(self):
+        reservation_id = self._save_booking()
+        checked_in_at = START + timedelta(minutes=7)
+
+        with Session(self.engine) as session:
+            reservation = session.get(self.Reservation, reservation_id)
+            check_in = self.CheckIn(
+                checked_in_at=checked_in_at,
+                method="QR",
+            )
+            reservation.check_in = check_in
+            session.commit()
+            check_in_id = check_in.id
+
+        with Session(self.engine) as session:
+            stored = session.get(self.CheckIn, check_in_id)
+            self.assertEqual(stored.checked_in_at, checked_in_at)
+            self.assertEqual(stored.reservation.id, reservation_id)
+            self.assertEqual(stored.method, "QR")
+
+        with self.assertRaises(IntegrityError) as error:
+            with Session(self.engine) as session:
+                session.add(self.CheckIn(
+                    reservation_id=reservation_id,
+                    checked_in_at=START + timedelta(minutes=12),
+                    method="QR",
+                ))
+                session.commit()
+        self.assertEqual(
+            error.exception.orig.diag.constraint_name,
+            "uq_check_ins_reservation_id",
+        )
+
+        with self.engine.connect() as connection:
+            self.assertEqual(
+                connection.scalar(text("SELECT checked_in_at FROM check_ins")),
+                checked_in_at,
+            )
+
+    def test_additive_migration_preserves_existing_booking_storage(self):
+        self._migrate("downgrade", "0001_reservation_storage")
+        reservation_id = self._save_booking()
+
+        self._migrate("upgrade", "head")
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT reservation_id, resource_id, start_time, end_time, released_at "
+                "FROM resource_allocations WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+            check_in_count = connection.scalar(text("SELECT count(*) FROM check_ins"))
+
+        self.assertEqual(reservation.status, "CONFIRMED")
+        self.assertEqual(reservation.checkin_deadline, START + timedelta(minutes=15))
+        self.assertEqual(allocation.reservation_id, reservation_id)
+        self.assertEqual(allocation.resource_id, 1)
+        self.assertEqual(allocation.start_time, START)
+        self.assertEqual(allocation.end_time, END)
+        self.assertIsNone(allocation.released_at)
+        self.assertEqual(check_in_count, 0)
 
     def test_overlap_rolls_back_the_entire_booking(self):
         self._save_booking()
