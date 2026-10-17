@@ -120,7 +120,7 @@ class BookingServiceTests(unittest.TestCase):
         )
         clock.now.return_value = NOW
 
-    def _book(self, *, start=START, end=END, resource_id=1):
+    def _book(self, *, start=START, end=END, resource_id=1, user_id=7):
         from app.modules.reservations.schemas import (
             ReservationCreateBody,
         )
@@ -134,11 +134,63 @@ class BookingServiceTests(unittest.TestCase):
         with Session(self.engine) as session:
             return self.service.create_reservation(
                 session,
-                user_id=7,
+                user_id=user_id,
                 data=body,
                 get_resource=self.lookup,
                 settings=self.settings,
             )
+
+    def test_personal_list_excludes_other_users(self):
+        own = self._book()
+        self._book(start=END, end=END + timedelta(hours=1), user_id=8)
+
+        with Session(self.engine) as session:
+            reservations = self.service.list_personal_reservations(session, 7)
+            self.assertEqual([str(row.id) for row in reservations], [own["id"]])
+
+    def test_personal_list_retains_terminal_history_in_deterministic_order(self):
+        with patch.object(self.service, "datetime") as clock:
+            clock.now.return_value = NOW - timedelta(days=3)
+            cancelled = self._book(
+                start=NOW - timedelta(days=2),
+                end=NOW - timedelta(days=2) + timedelta(hours=1),
+            )
+        no_show = self._book()
+        self.lookup.return_value = self.service.BookingResource(
+            id=2, status="ACTIVE", kind="ROOM"
+        )
+        confirmed = self._book(resource_id=2)
+
+        with self.engine.begin() as connection:
+            for booking, status, timestamp in (
+                (cancelled, "CANCELLED", "cancelled_at"),
+                (no_show, "NO_SHOW", "no_show_at"),
+            ):
+                connection.execute(text(
+                    f"UPDATE reservations SET status = :status, {timestamp} = :now, "
+                    "released_at = :now WHERE id = :id"
+                ), {"status": status, "now": NOW, "id": int(booking["id"])})
+                connection.execute(text(
+                    "UPDATE resource_allocations SET released_at = :now "
+                    "WHERE reservation_id = :id"
+                ), {"now": NOW, "id": int(booking["id"])})
+
+        with Session(self.engine) as session:
+            reservations = self.service.list_personal_reservations(session, 7)
+            self.assertEqual(
+                [str(row.id) for row in reservations],
+                [confirmed["id"], no_show["id"], cancelled["id"]],
+            )
+            self.assertEqual(
+                [row.status for row in reservations],
+                ["CONFIRMED", "NO_SHOW", "CANCELLED"],
+            )
+
+    def test_personal_list_is_empty_for_user_without_reservations(self):
+        self._book(user_id=8)
+
+        with Session(self.engine) as session:
+            self.assertEqual(self.service.list_personal_reservations(session, 7), [])
 
     def _counts(self):
         with self.engine.connect() as connection:
@@ -148,6 +200,120 @@ class BookingServiceTests(unittest.TestCase):
                 "(SELECT count(*) FROM resource_allocations)"
             )).one()
             return tuple(row)
+
+    def _resource_summary(self, resource_id=1):
+        from app.modules.reservations.schemas import ReservationResourceSummary
+
+        return ReservationResourceSummary(
+            id=str(resource_id), name="Study room", kind="ROOM", location="Library"
+        )
+
+    def test_personal_response_enriches_history_and_reuses_resource_lookup(self):
+        first = self._book()
+        second = self._book(start=END, end=END + timedelta(hours=1))
+        self._book(start=END + timedelta(hours=1),
+                   end=END + timedelta(hours=2), user_id=8)
+        lookup = Mock(return_value=self._resource_summary())
+
+        with Session(self.engine) as session:
+            result = self.service.get_personal_reservations(
+                session, 7, get_resource=lookup
+            )
+
+        self.assertEqual([item.id for item in result.items], [second["id"], first["id"]])
+        self.assertEqual(result.items[0].resource, self._resource_summary())
+        self.assertEqual(result.items[0].resource_id, "1")
+        self.assertEqual(result.items[0].start_time, END)
+        self.assertEqual(result.items[0].end_time, END + timedelta(hours=1))
+        self.assertEqual(result.items[0].start_time.tzinfo, UTC)
+        lookup.assert_called_once_with(1)
+
+    def test_missing_resource_keeps_history_and_caches_missing_lookup(self):
+        self._book()
+        self._book(start=END, end=END + timedelta(hours=1))
+        lookup = Mock(return_value=None)
+
+        with Session(self.engine) as session:
+            result = self.service.get_personal_reservations(
+                session, 7, get_resource=lookup
+            )
+
+        self.assertEqual(len(result.items), 2)
+        self.assertTrue(all(item.resource is None for item in result.items))
+        lookup.assert_called_once_with(1)
+        self.assertEqual(self._counts(), (2, 2))
+
+    def test_empty_personal_response_does_not_lookup_resources(self):
+        self._book(user_id=8)
+        lookup = Mock()
+
+        with Session(self.engine) as session:
+            result = self.service.get_personal_reservations(
+                session, 7, get_resource=lookup
+            )
+
+        self.assertEqual(result.items, [])
+        lookup.assert_not_called()
+
+    def test_resource_outage_propagates_without_changing_records(self):
+        self._book()
+        error = self.service.reservation_error(
+            503, "RESOURCE_SERVICE_UNAVAILABLE", "Please try again."
+        )
+        lookup = Mock(side_effect=error)
+
+        with Session(self.engine) as session:
+            with self.assertRaises(HTTPException) as caught:
+                self.service.get_personal_reservations(session, 7, get_resource=lookup)
+
+        self.assertIs(caught.exception, error)
+        self.assertEqual(self._counts(), (1, 1))
+
+    def test_wrong_resource_summary_is_rejected(self):
+        self._book()
+        lookup = Mock(return_value=self._resource_summary(999))
+
+        with Session(self.engine) as session:
+            with self.assertRaises(HTTPException) as caught:
+                self.service.get_personal_reservations(session, 7, get_resource=lookup)
+
+        self.assertEqual(caught.exception.status_code, 503)
+        self.assertEqual(caught.exception.detail["code"], "RESOURCE_SERVICE_UNAVAILABLE")
+
+    def test_get_route_runs_real_owner_query_with_test_context(self):
+        from fastapi.testclient import TestClient
+        from app.core.db import get_db
+        from app.main import app
+        from app.modules.reservations.dependencies import (
+            PersonalReservationsContext, get_personal_reservations_context,
+        )
+
+        own = self._book()
+        self._book(start=END, end=END + timedelta(hours=1), user_id=8)
+        lookup = Mock(return_value=self._resource_summary())
+
+        def database_session():
+            with Session(self.engine) as session:
+                yield session
+
+        previous = app.dependency_overrides.copy()
+        self.addCleanup(setattr, app, "dependency_overrides", previous)
+        app.dependency_overrides = {
+            get_db: database_session,
+            get_personal_reservations_context: lambda: PersonalReservationsContext(7, lookup),
+        }
+        with TestClient(app) as client:
+            response = client.get("/api/v1/reservations?userId=8")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json(), {"items": [{
+            "id": own["id"], "resourceId": "1",
+            "resource": {"id": "1", "name": "Study room", "kind": "ROOM",
+                         "location": "Library"},
+            "startTime": "2030-01-06T14:00:00Z",
+            "endTime": "2030-01-06T15:00:00Z", "status": "CONFIRMED",
+        }]})
 
     def test_room_booking_saves_both_records_and_deadline(self):
         result = self._book()

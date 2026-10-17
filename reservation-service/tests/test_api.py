@@ -167,5 +167,78 @@ class BookingApiTests(unittest.TestCase):
         )
 
 
+class PersonalReservationsApiTests(unittest.TestCase):
+    def setUp(self):
+        with patch.dict(os.environ, {
+            "DATABASE_URL": "postgresql+psycopg://unused:unused@localhost/unused",
+        }):
+            from app.core.db import get_db
+            from app.main import app
+            from app.modules.reservations.dependencies import (
+                PersonalReservationsContext, get_personal_reservations_context,
+            )
+
+        self.app = app
+        self.context_dependency = get_personal_reservations_context
+        self.lookup = Mock()
+        previous = app.dependency_overrides.copy()
+        self.addCleanup(setattr, app, "dependency_overrides", previous)
+        app.dependency_overrides = {
+            get_db: lambda: object(),
+            get_personal_reservations_context: lambda: PersonalReservationsContext(
+                user_id=7, get_resource=self.lookup
+            ),
+        }
+        self.client = self.enterContext(TestClient(app))
+        self.assemble = self.enterContext(patch(
+            "app.modules.reservations.router.get_personal_reservations"
+        ))
+
+    def test_default_placeholder_returns_503_without_running_service(self):
+        self.app.dependency_overrides.pop(self.context_dependency)
+
+        for headers in ({}, {"Authorization": "Bearer example-token"}):
+            with self.subTest(headers=headers):
+                response = self.client.get("/api/v1/reservations", headers=headers)
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json(), {"detail": {
+                    "code": "PERSONAL_RESERVATIONS_DEPENDENCIES_UNAVAILABLE",
+                    "message": "Personal reservations are temporarily unavailable. Please try again later.",
+                    "fieldErrors": [],
+                }})
+        self.assemble.assert_not_called()
+
+    def test_empty_list_is_successful(self):
+        from app.modules.reservations.schemas import PersonalReservationsResponse
+
+        self.assemble.return_value = PersonalReservationsResponse(items=[])
+        response = self.client.get("/api/v1/reservations")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"items": []})
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(self.assemble.call_args.args[1], 7)
+        self.assertIs(self.assemble.call_args.kwargs["get_resource"], self.lookup)
+
+    def test_resource_outage_remains_503_instead_of_authentication_error(self):
+        from app.modules.reservations.errors import reservation_error
+
+        self.assemble.side_effect = reservation_error(
+            503, "RESOURCE_SERVICE_UNAVAILABLE", "Please try again."
+        )
+        response = self.client.get("/api/v1/reservations")
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["detail"]["code"], "RESOURCE_SERVICE_UNAVAILABLE")
+
+    def test_unexpected_failure_hides_internal_details(self):
+        self.assemble.side_effect = RuntimeError("private database details")
+        response = self.client.get("/api/v1/reservations")
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.json()["detail"]["code"], "INTERNAL_ERROR")
+        self.assertNotIn("private database details", response.text)
+
+
 if __name__ == "__main__":
     unittest.main()

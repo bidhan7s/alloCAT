@@ -1,9 +1,9 @@
 """Preserve the existing booking API's request and response formats."""
 
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StrictInt
 from pydantic.alias_generators import to_camel
 
 if TYPE_CHECKING:
@@ -52,6 +52,34 @@ class ReservationCreated(BaseModel):
     end_time: datetime
     status: str
     created_at: datetime
+
+
+class ReservationResourceSummary(BaseModel):
+    """Resource API information displayed alongside reservation history."""
+
+    id: str
+    name: str
+    kind: Literal["ROOM", "EQUIPMENT"]
+    location: str
+
+
+class PersonalReservation(BaseModel):
+    """A student's reservation with nullable current resource information."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    id: str
+    resource_id: str
+    resource: ReservationResourceSummary | None
+    start_time: AwareDatetime
+    end_time: AwareDatetime
+    status: str
+
+
+class PersonalReservationsResponse(BaseModel):
+    """Personal reservation history, including an empty list when none exists."""
+
+    items: list[PersonalReservation]
 
 
 def reservation_json(reservation: "Reservation") -> dict[str, str]:
