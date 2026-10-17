@@ -23,6 +23,22 @@ services:
     ports: ["${BACKEND_PORT:-8000}:8000"]
     depends_on:
       db: { condition: service_healthy }
+  waitlist:
+    build: ./waitlist
+    environment:
+      WAITLIST_APP_ENV: ${WAITLIST_APP_ENV:-development}
+      WAITLIST_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-allocat}:${POSTGRES_PASSWORD:-allocat_dev_only}@db:5432/${POSTGRES_DB:-allocat}
+      WAITLIST_BACKEND_API_URL: http://backend:8000
+      WAITLIST_BACKEND_TIMEOUT_SECONDS: ${WAITLIST_BACKEND_TIMEOUT_SECONDS:-2}
+    ports: ["${WAITLIST_PORT:-8001}:8001"]
+    depends_on:
+      db: { condition: service_healthy }
+      backend: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
   frontend:
     build: ./frontend
     environment:
