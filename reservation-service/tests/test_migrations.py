@@ -47,9 +47,10 @@ class ReservationMigrationTests(unittest.TestCase):
         cls._migrate("upgrade", "head")
         with patch.dict(os.environ, {"DATABASE_URL": cls.database_url}):
             from app.core.db import Base
-            from app.models import Reservation, ResourceAllocation
+            from app.models import CheckIn, Reservation, ResourceAllocation
 
         cls.Base = Base
+        cls.CheckIn = CheckIn
         cls.Reservation = Reservation
         cls.ResourceAllocation = ResourceAllocation
 
@@ -124,6 +125,41 @@ class ReservationMigrationTests(unittest.TestCase):
             self.assertEqual(reservation.checkin_deadline, START + timedelta(minutes=15))
             self.assertEqual(reservation.allocation.reservation_id, reservation_id)
             self.assertIsNotNone(reservation.created_at.tzinfo)
+
+    def test_check_in_is_unique_per_reservation(self):
+        reservation_id = self._save_booking()
+        checked_in_at = START + timedelta(minutes=7)
+
+        with Session(self.engine) as session:
+            reservation = session.get(self.Reservation, reservation_id)
+            check_in = self.CheckIn(
+                checked_in_at=checked_in_at,
+                method="QR",
+            )
+            reservation.check_in = check_in
+            session.commit()
+            check_in_id = check_in.id
+
+        with Session(self.engine) as session:
+            stored = session.get(self.CheckIn, check_in_id)
+            self.assertEqual(stored.checked_in_at, checked_in_at)
+            self.assertEqual(stored.reservation.id, reservation_id)
+            self.assertEqual(stored.method, "QR")
+
+        with self.assertRaises(IntegrityError):
+            with Session(self.engine) as session:
+                session.add(self.CheckIn(
+                    reservation_id=reservation_id,
+                    checked_in_at=START + timedelta(minutes=12),
+                    method="QR",
+                ))
+                session.commit()
+
+        with self.engine.connect() as connection:
+            self.assertEqual(
+                connection.scalar(text("SELECT checked_in_at FROM check_ins")),
+                checked_in_at,
+            )
 
     def test_additive_migration_preserves_existing_booking_storage(self):
         self._migrate("downgrade", "0001_reservation_storage")
