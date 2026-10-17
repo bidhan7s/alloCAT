@@ -1,0 +1,133 @@
+"""Booking rules and atomic storage, independent of backend-owned tables."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+from fastapi import HTTPException
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.models import Reservation, ResourceAllocation
+from app.modules.reservations.errors import reservation_error
+from app.modules.reservations.schemas import ReservationCreateBody, reservation_json
+
+MIN_DURATION_MINUTES = 15
+CHECKIN_GRACE_MINUTES = 15
+
+
+@dataclass(frozen=True)
+class BookingResource:
+    """The resource information needed for booking, supplied by the API adapter."""
+
+    id: int
+    status: str
+    kind: Literal["ROOM", "EQUIPMENT"]
+
+
+def create_reservation(
+    db: Session,
+    user_id: int,
+    data: ReservationCreateBody,
+    *,
+    get_resource: Callable[[int], BookingResource | None],
+    settings: Settings,
+) -> dict[str, str]:
+    """Validate a booking and save its reservation and allocation together.
+
+    The caller supplies an authenticated user ID and the resource API lookup.
+    PostgreSQL remains the final authority when simultaneous bookings overlap.
+    """
+    resource = get_resource(data.resource_id)
+    if resource is None:
+        raise reservation_error(404, "RESOURCE_NOT_FOUND", "That resource does not exist.")
+    if resource.id != data.resource_id or resource.kind not in ("ROOM", "EQUIPMENT"):
+        raise reservation_error(
+            503, "RESOURCE_SERVICE_UNAVAILABLE",
+            "Resource information is unavailable. Please try again.",
+        )
+    if resource.status != "ACTIVE":
+        raise reservation_error(
+            409, "RESOURCE_UNAVAILABLE", "This resource is not available for booking."
+        )
+
+    start, end = data.start_time, data.end_time
+    for moment in (start, end):
+        if moment.tzinfo is None or moment.utcoffset() is None:
+            raise reservation_error(
+                422, "INVALID_TIME_RANGE", "Times must include a UTC offset."
+            )
+    now = datetime.now(UTC)
+    if end <= start or start < now:
+        raise reservation_error(
+            422, "INVALID_TIME_RANGE", "Start must be before end and not in the past."
+        )
+    duration = end - start
+    if (
+        duration < timedelta(minutes=MIN_DURATION_MINUTES)
+        or duration > timedelta(minutes=settings.reservation_max_duration_minutes)
+    ):
+        raise reservation_error(
+            422, "DURATION_OUT_OF_RANGE",
+            f"Bookings run {MIN_DURATION_MINUTES} to "
+            f"{settings.reservation_max_duration_minutes} minutes.",
+        )
+    if start > now + timedelta(days=settings.reservation_advance_days):
+        raise reservation_error(
+            422, "OUTSIDE_BOOKING_WINDOW",
+            f"Bookings may start at most {settings.reservation_advance_days} days ahead.",
+        )
+
+    blocking = _blocking_booking(db, data.resource_id, start, end)
+    if blocking is not None:
+        raise _conflict_error(blocking)
+
+    reservation = Reservation(
+        user_id=user_id, resource_id=data.resource_id, start_time=start, end_time=end,
+        checkin_deadline=(
+            start + timedelta(minutes=CHECKIN_GRACE_MINUTES) if resource.kind == "ROOM" else None
+        ),
+    )
+    reservation.allocation = ResourceAllocation(
+        resource_id=data.resource_id, start_time=start, end_time=end
+    )
+    db.add(reservation)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+        if constraint == "ex_resource_allocations_no_overlap":
+            # Another booking may have claimed the interval after our pre-check.
+            raise _conflict_error(_blocking_booking(db, data.resource_id, start, end)) from exc
+        raise
+    db.refresh(reservation)
+    return reservation_json(reservation)
+
+
+def _blocking_booking(
+    db: Session, resource_id: int, start: datetime, end: datetime
+) -> dict[str, str] | None:
+    """Find an overlapping claim so the frontend can display conflicting times."""
+    row = db.execute(
+        text(
+            "SELECT start_time, end_time FROM resource_allocations "
+            "WHERE resource_id = :rid AND released_at IS NULL "
+            "AND tstzrange(start_time, end_time, '[)') && tstzrange(:s, :e, '[)') "
+            "ORDER BY start_time LIMIT 1"
+        ),
+        {"rid": resource_id, "s": start, "e": end},
+    ).first()
+    if row is None:
+        return None
+    return {"conflictingStart": row.start_time.isoformat(), "conflictingEnd": row.end_time.isoformat()}
+
+
+def _conflict_error(blocking: dict[str, str] | None) -> HTTPException:
+    """Keep the existing 409 response, including the conflicting interval if known."""
+    return reservation_error(
+        409, "RESERVATION_CONFLICT", "That time slot is already booked.", blocking or {}
+    )
