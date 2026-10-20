@@ -9,6 +9,7 @@ COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini .
 COPY tests ./tests
+COPY integration ./integration
 
 ENV PYTHONDONTWRITEBYTECODE=1
 

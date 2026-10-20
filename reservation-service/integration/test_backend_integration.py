@@ -1,0 +1,231 @@
+"""Real HTTP and database checks for the isolated compose.integration.yml stack.
+
+SQL below only changes test fixtures and inspects results; application requests
+must obtain account and resource information through the backend APIs.
+"""
+
+import os
+import unittest
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import httpx
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+
+
+class LiveBackendIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        keys = (
+            "LIVE_BACKEND_API_URL", "LIVE_RESERVATION_API_URL",
+            "LIVE_UNAVAILABLE_API_URL", "LIVE_BACKEND_DATABASE_URL",
+            "LIVE_RESERVATION_DATABASE_URL",
+        )
+        if not all(os.getenv(key) for key in keys):
+            raise unittest.SkipTest("Run using compose.integration.yml")
+
+        # This suite deliberately changes fixtures: refuse non-test databases.
+        for key, expected in (
+            ("LIVE_BACKEND_DATABASE_URL", "backend_integration"),
+            ("LIVE_RESERVATION_DATABASE_URL", "reservations_integration"),
+        ):
+            if make_url(os.environ[key]).database != expected:
+                raise RuntimeError(f"{key} must point to the isolated integration database")
+
+        cls.backend = httpx.Client(base_url=os.environ[keys[0]], timeout=5)
+        cls.reservation = httpx.Client(base_url=os.environ[keys[1]], timeout=5)
+        cls.unavailable = httpx.Client(base_url=os.environ[keys[2]], timeout=5)
+        for client in (cls.backend, cls.reservation, cls.unavailable):
+            cls.addClassCleanup(client.close)
+        cls.backend_db = create_engine(os.environ[keys[3]])
+        cls.reservation_db = create_engine(os.environ[keys[4]])
+        cls.addClassCleanup(cls.backend_db.dispose)
+        cls.addClassCleanup(cls.reservation_db.dispose)
+
+        cls.accounts = {}
+        for name, email in (
+            ("student", "demo.student01@example.com"),
+            ("other", "demo.student02@example.com"),
+            ("admin", "demo.administrator01@example.com"),
+        ):
+            login = cls.backend.post("/api/v1/auth/login", json={
+                "email": email, "password": "Allocat demo password 2026!",
+            })
+            if login.status_code != 200:
+                raise AssertionError(f"Fixture login failed: HTTP {login.status_code}")
+            headers = {"Authorization": f"Bearer {login.json()['accessToken']}"}
+            identity = cls.backend.get("/api/v1/users/me", headers=headers)
+            if identity.status_code != 200:
+                raise AssertionError(f"Fixture identity failed: HTTP {identity.status_code}")
+            cls.accounts[name] = {"headers": headers, "id": identity.json()["id"]}
+
+    def create_resource(self, kind="ROOM"):
+        body = {
+            "name": f"SCRUM-71 {kind} {uuid4().hex[:12]}",
+            "kind": kind, "category": "scrum71-test", "location": "Integration lab",
+        }
+        body.update({"capacity": 4} if kind == "ROOM" else {"equipmentType": "camera"})
+        response = self.backend.post(
+            "/api/v1/resources", headers=self.accounts["admin"]["headers"], json=body,
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()
+
+    def booking_body(self, resource, offset=0):
+        start = datetime.now(UTC).replace(microsecond=0) + timedelta(days=1, hours=offset)
+        return {
+            "resourceId": int(resource["id"]),
+            "startTime": start.isoformat(),
+            "endTime": (start + timedelta(hours=1)).isoformat(),
+        }
+
+    def book(self, body, account="student", client=None):
+        return (client or self.reservation).post(
+            "/api/v1/reservations", headers=self.accounts[account]["headers"], json=body,
+        )
+
+    def history(self, account="student", client=None):
+        return (client or self.reservation).get(
+            "/api/v1/reservations", headers=self.accounts[account]["headers"],
+        )
+
+    def test_real_login_booking_history_and_storage_boundaries(self):
+        room = self.create_resource()
+        equipment = self.create_resource("EQUIPMENT")
+        body = self.booking_body(room)
+        room_booking = self.book(body)
+        equipment_booking = self.book(self.booking_body(equipment))
+        admin_booking = self.book(self.booking_body(room, offset=3), "admin")
+        for result, account in (
+            (room_booking, "student"), (equipment_booking, "student"),
+            (admin_booking, "admin"),
+        ):
+            self.assertEqual(result.status_code, 201, result.text)
+            self.assertEqual(result.json()["userId"], self.accounts[account]["id"])
+
+        conflict = self.book(body, "other")
+        self.assertEqual(conflict.status_code, 409, conflict.text)
+        self.assertEqual(conflict.json()["detail"]["code"], "RESERVATION_CONFLICT")
+        adjacent_body = {
+            **body, "startTime": body["endTime"],
+            "endTime": (datetime.fromisoformat(body["endTime"]) + timedelta(hours=1)).isoformat(),
+        }
+        adjacent = self.book(adjacent_body, "other")
+        self.assertEqual(adjacent.status_code, 201, adjacent.text)
+
+        history = self.reservation.get(
+            f"/api/v1/reservations?userId={self.accounts['other']['id']}",
+            headers=self.accounts["student"]["headers"],
+        )
+        self.assertEqual(history.status_code, 200, history.text)
+        self.assertEqual(history.headers["Cache-Control"], "no-store")
+        items = {item["id"]: item for item in history.json()["items"]}
+        self.assertIn(room_booking.json()["id"], items)
+        self.assertIn(equipment_booking.json()["id"], items)
+        self.assertNotIn(adjacent.json()["id"], items)
+        self.assertNotIn(admin_booking.json()["id"], items)
+        for booking, resource in ((room_booking, room), (equipment_booking, equipment)):
+            self.assertEqual(items[booking.json()["id"]]["resource"], {
+                key: resource[key] for key in ("id", "name", "kind", "location")
+            })
+
+        with self.reservation_db.connect() as connection:
+            for booking, resource in ((room_booking, room), (equipment_booking, equipment)):
+                row = connection.execute(text(
+                    "SELECT r.user_id, r.checkin_deadline, r.start_time, a.resource_id "
+                    "FROM reservations r JOIN resource_allocations a ON a.reservation_id = r.id "
+                    "WHERE r.id = :id"
+                ), {"id": int(booking.json()["id"])}).one()
+                self.assertEqual(str(row.user_id), self.accounts["student"]["id"])
+                self.assertEqual(str(row.resource_id), resource["id"])
+                self.assertEqual(row.checkin_deadline, (
+                    row.start_time + timedelta(minutes=15) if resource["kind"] == "ROOM" else None
+                ))
+            tables = set(connection.execute(text(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
+            )).scalars())
+            self.assertEqual(tables, {
+                "reservations", "resource_allocations", "check_ins", "alembic_version",
+            })
+        with self.backend_db.connect() as connection:
+            self.assertEqual(connection.scalar(text("SELECT count(*) FROM reservations")), 0)
+
+    def test_resource_changes_and_deletion_are_visible_without_copying_data(self):
+        resource = self.create_resource()
+        body = self.booking_body(resource)
+        booking = self.book(body)
+        self.assertEqual(booking.status_code, 201, booking.text)
+        with self.backend_db.begin() as connection:
+            connection.execute(text("UPDATE resources SET status = 'MAINTENANCE' WHERE id = :id"),
+                               {"id": int(resource["id"])})
+        inactive = self.book(self.booking_body(resource, offset=2))
+        self.assertEqual(inactive.status_code, 409, inactive.text)
+        self.assertEqual(inactive.json()["detail"]["code"], "RESOURCE_UNAVAILABLE")
+        current = self.history()
+        self.assertEqual(current.status_code, 200, current.text)
+        item = next(item for item in current.json()["items"] if item["id"] == booking.json()["id"])
+        self.assertEqual(item["resource"]["name"], resource["name"])
+
+        with self.backend_db.begin() as connection:
+            connection.execute(text("DELETE FROM resources WHERE id = :id"),
+                               {"id": int(resource["id"])})
+        current = self.history()
+        self.assertEqual(current.status_code, 200, current.text)
+        item = next(item for item in current.json()["items"] if item["id"] == booking.json()["id"])
+        self.assertIsNone(item["resource"])
+        self.assertEqual(item["resourceId"], resource["id"])
+        missing = self.book(self.booking_body(resource, offset=2))
+        self.assertEqual(missing.status_code, 404, missing.text)
+
+    def test_current_status_and_role_override_an_existing_valid_token(self):
+        resource = self.create_resource()
+        account_id = int(self.accounts["other"]["id"])
+        try:
+            with self.backend_db.begin() as connection:
+                connection.execute(text("UPDATE users SET status = 'SUSPENDED' WHERE id = :id"),
+                                   {"id": account_id})
+            self.assertEqual(self.history("other").status_code, 401)
+            self.assertEqual(self.book(self.booking_body(resource), "other").status_code, 401)
+
+            with self.backend_db.begin() as connection:
+                connection.execute(text(
+                    "UPDATE users SET status = 'ACTIVE', role = 'administrator' WHERE id = :id"
+                ), {"id": account_id})
+            self.assertEqual(self.history("other").status_code, 403)
+            promoted = self.book(self.booking_body(resource), "other")
+            self.assertEqual(promoted.status_code, 201, promoted.text)
+        finally:
+            with self.backend_db.begin() as connection:
+                connection.execute(text(
+                    "UPDATE users SET status = 'ACTIVE', role = 'student' WHERE id = :id"
+                ), {"id": account_id})
+
+    def test_missing_and_invalid_tokens_and_history_permissions(self):
+        resource = self.create_resource()
+        for headers in ({}, {"Authorization": "Bearer not-a-valid-jwt"}):
+            with self.subTest(headers=headers):
+                get = self.reservation.get("/api/v1/reservations", headers=headers)
+                post = self.reservation.post(
+                    "/api/v1/reservations", headers=headers, json=self.booking_body(resource),
+                )
+                for response in (get, post):
+                    self.assertEqual(response.status_code, 401, response.text)
+                    self.assertEqual(response.headers["WWW-Authenticate"], "Bearer")
+        self.assertEqual(self.history("admin").status_code, 403)
+
+    def test_unreachable_backend_returns_retryable_errors_without_writing(self):
+        resource = self.create_resource()
+        with self.reservation_db.connect() as connection:
+            before = connection.scalar(text("SELECT count(*) FROM reservations"))
+        responses = (
+            self.history(client=self.unavailable),
+            self.book(self.booking_body(resource), client=self.unavailable),
+        )
+        for response in responses:
+            self.assertEqual(response.status_code, 503, response.text)
+            self.assertEqual(response.json()["detail"]["code"], "ACCOUNT_CHECK_UNAVAILABLE")
+            self.assertTrue(response.json()["detail"]["retryable"])
+            self.assertEqual(response.headers["Retry-After"], "5")
+        with self.reservation_db.connect() as connection:
+            self.assertEqual(connection.scalar(text("SELECT count(*) FROM reservations")), before)
