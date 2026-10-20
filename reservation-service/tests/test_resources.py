@@ -6,7 +6,7 @@ import httpx
 from fastapi import HTTPException
 
 from app.core.config import Settings
-from app.resources import fetch_booking_resource
+from app.resources import fetch_booking_resource, fetch_resource_summary
 
 
 class ResourceLookupTests(unittest.TestCase):
@@ -18,16 +18,20 @@ class ResourceLookupTests(unittest.TestCase):
             backend_timeout_seconds=2,
         )
         self.resource = {"id": "12", "status": "ACTIVE", "kind": "ROOM"}
+        self.summary = {
+            "id": "12", "name": "Quiet study room", "kind": "ROOM",
+            "location": "Library, floor 2",
+        }
 
-    def fetch(self, handler):
+    def fetch(self, handler, lookup=fetch_booking_resource):
         with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-            return fetch_booking_resource(
+            return lookup(
                 12, "existing-token", client, self.settings,
             )
 
-    def assert_retryable(self, handler):
+    def assert_retryable(self, handler, lookup=fetch_booking_resource):
         with self.assertRaises(HTTPException) as caught:
-            self.fetch(handler)
+            self.fetch(handler, lookup)
 
         error = caught.exception
         self.assertEqual(error.status_code, 503)
@@ -74,19 +78,23 @@ class ResourceLookupTests(unittest.TestCase):
             }},
         )
 
-        self.assertIsNone(self.fetch(lambda request: response))
+        for lookup in (fetch_booking_resource, fetch_resource_summary):
+            with self.subTest(lookup=lookup.__name__):
+                self.assertIsNone(self.fetch(lambda request: response, lookup))
 
     def test_rejected_token_stays_unauthorized(self):
-        with self.assertRaises(HTTPException) as caught:
-            self.fetch(lambda request: httpx.Response(401))
+        for lookup in (fetch_booking_resource, fetch_resource_summary):
+            with self.subTest(lookup=lookup.__name__):
+                with self.assertRaises(HTTPException) as caught:
+                    self.fetch(lambda request: httpx.Response(401), lookup)
 
-        self.assertEqual(caught.exception.status_code, 401)
-        self.assertEqual(
-            caught.exception.detail["code"], "INVALID_OR_INACTIVE_ACCOUNT",
-        )
-        self.assertEqual(
-            caught.exception.headers["WWW-Authenticate"], "Bearer",
-        )
+                self.assertEqual(caught.exception.status_code, 401)
+                self.assertEqual(
+                    caught.exception.detail["code"], "INVALID_OR_INACTIVE_ACCOUNT",
+                )
+                self.assertEqual(
+                    caught.exception.headers["WWW-Authenticate"], "Bearer",
+                )
 
     def test_unexpected_http_responses_are_retryable(self):
         responses = [
@@ -100,8 +108,12 @@ class ResourceLookupTests(unittest.TestCase):
         ]
 
         for response in responses:
-            with self.subTest(status=response.status_code, body=response.text):
-                self.assert_retryable(lambda request: response)
+            for lookup in (fetch_booking_resource, fetch_resource_summary):
+                with self.subTest(
+                    status=response.status_code, body=response.text,
+                    lookup=lookup.__name__,
+                ):
+                    self.assert_retryable(lambda request: response, lookup)
 
     def test_unusable_resource_data_is_retryable(self):
         bodies = [
@@ -127,8 +139,76 @@ class ResourceLookupTests(unittest.TestCase):
 
     def test_network_failures_are_retryable(self):
         for error_type in (httpx.ConnectError, httpx.ReadTimeout):
-            with self.subTest(error_type=error_type):
-                def handler(request):
-                    raise error_type("Backend unavailable", request=request)
+            for lookup in (fetch_booking_resource, fetch_resource_summary):
+                with self.subTest(error_type=error_type, lookup=lookup.__name__):
+                    def handler(request):
+                        raise error_type("Backend unavailable", request=request)
 
-                self.assert_retryable(handler)
+                    self.assert_retryable(handler, lookup)
+
+    def test_summary_forwards_token_and_returns_only_display_fields(self):
+        for kind in ("ROOM", "EQUIPMENT"):
+            with self.subTest(kind=kind):
+                requests = []
+                expected = {**self.summary, "kind": kind}
+
+                def handler(request):
+                    requests.append(request)
+                    self.assertEqual(
+                        str(request.url), "http://backend:8000/api/v1/resources/12",
+                    )
+                    self.assertEqual(
+                        request.headers["Authorization"], "Bearer existing-token",
+                    )
+                    self.assertEqual(request.extensions["timeout"]["read"], 2)
+                    return httpx.Response(200, json={
+                        **expected, "status": "ACTIVE", "category": "study_room",
+                    })
+
+                summary = self.fetch(handler, fetch_resource_summary)
+
+                self.assertEqual(summary.model_dump(), expected)
+                self.assertEqual(len(requests), 1)
+
+    def test_summary_does_not_require_resource_to_be_bookable(self):
+        for status in ("ACTIVE", "DISABLED", "MAINTENANCE", "RETIRED", None):
+            with self.subTest(status=status):
+                body = dict(self.summary)
+                if status is not None:
+                    body["status"] = status
+                summary = self.fetch(
+                    lambda request: httpx.Response(200, json=body),
+                    fetch_resource_summary,
+                )
+
+                self.assertEqual(summary.model_dump(), self.summary)
+
+    def test_unusable_summary_is_retryable(self):
+        bodies = [
+            None,
+            [],
+            {},
+            {**self.summary, "id": "13"},
+            {**self.summary, "id": 12},
+            {**self.summary, "id": "012"},
+            {**self.summary, "kind": "UNKNOWN"},
+        ]
+        for field in ("id", "name", "kind", "location"):
+            bodies.append({
+                key: value for key, value in self.summary.items() if key != field
+            })
+        for field in ("name", "location"):
+            for value in (None, 123, "", "   ", "x" * 121):
+                bodies.append({**self.summary, field: value})
+
+        for body in bodies:
+            with self.subTest(body=body):
+                self.assert_retryable(
+                    lambda request: httpx.Response(200, json=body),
+                    fetch_resource_summary,
+                )
+
+        self.assert_retryable(
+            lambda request: httpx.Response(200, content="not JSON"),
+            fetch_resource_summary,
+        )

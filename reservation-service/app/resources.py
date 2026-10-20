@@ -4,10 +4,11 @@ from typing import Literal
 
 import httpx
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.core.config import Settings
 from app.modules.reservations.errors import reservation_error
+from app.modules.reservations.schemas import ReservationResourceSummary
 
 
 class BookingResourceData(BaseModel):
@@ -18,6 +19,22 @@ class BookingResourceData(BaseModel):
     id: str = Field(pattern=r"^[1-9][0-9]*$", max_length=19)
     status: Literal["ACTIVE", "DISABLED", "MAINTENANCE", "RETIRED"]
     kind: Literal["ROOM", "EQUIPMENT"]
+
+
+class _ResourceSummaryData(ReservationResourceSummary):
+    """Validate display information without requiring a bookable resource."""
+
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    name: str = Field(min_length=1, max_length=120)
+    location: str = Field(min_length=1, max_length=120)
+
+    @field_validator("name", "location")
+    @classmethod
+    def reject_blank_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Resource display text must not be blank")
+        return value
 
 
 def resource_service_unavailable() -> HTTPException:
@@ -31,13 +48,13 @@ def resource_service_unavailable() -> HTTPException:
     return error
 
 
-def fetch_booking_resource(
+def _fetch_resource_body(
     resource_id: int,
     token: str,
     client: httpx.Client,
     settings: Settings,
-) -> BookingResourceData | None:
-    """Return None only when the backend confirms the resource is missing."""
+) -> dict[str, object] | None:
+    """Share HTTP handling; None means a confirmed missing resource only."""
     url = (
         f"{str(settings.backend_api_url).rstrip('/')}"
         f"/api/v1/resources/{resource_id}"
@@ -79,10 +96,43 @@ def fetch_booking_resource(
         raise resource_service_unavailable()
 
     try:
-        resource = BookingResourceData.model_validate(response.json())
-    except (ValueError, ValidationError) as exc:
+        body = response.json()
+    except ValueError as exc:
         raise resource_service_unavailable() from exc
 
-    if resource.id != str(resource_id):
+    if not isinstance(body, dict) or body.get("id") != str(resource_id):
         raise resource_service_unavailable()
-    return resource
+    return body
+
+
+def fetch_booking_resource(
+    resource_id: int,
+    token: str,
+    client: httpx.Client,
+    settings: Settings,
+) -> BookingResourceData | None:
+    """Obtain the resource fields needed to decide whether booking is allowed."""
+    body = _fetch_resource_body(resource_id, token, client, settings)
+    if body is None:
+        return None
+    try:
+        return BookingResourceData.model_validate(body)
+    except ValidationError as exc:
+        raise resource_service_unavailable() from exc
+
+
+def fetch_resource_summary(
+    resource_id: int,
+    token: str,
+    client: httpx.Client,
+    settings: Settings,
+) -> ReservationResourceSummary | None:
+    """Obtain display information for history, even for inactive resources."""
+    body = _fetch_resource_body(resource_id, token, client, settings)
+    if body is None:
+        return None
+    try:
+        summary = _ResourceSummaryData.model_validate(body)
+    except ValidationError as exc:
+        raise resource_service_unavailable() from exc
+    return ReservationResourceSummary.model_validate(summary.model_dump())
