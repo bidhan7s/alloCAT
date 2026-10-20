@@ -6,7 +6,7 @@
 
 Built by Team Enceladus for **CS3398 Software Engineering, Texas State University, Fall 2026**.
 
-**Sprint 1:** September 21–October 2, 2026. Core booking features are integrated into `main`. Sprint 2 planning and implementation have not started.
+**Sprint 1:** September 21–October 2, 2026. Core booking features are integrated into `main`. Sprint 2 work is in progress on development branches, including [Reservation-service authentication/resource integration and verification](reservation-service/README.md).
 
 [Bitbucket repository](https://bitbucket.org/cs3398-enceladus-f26/allocat) · [Jira board](https://cs3398-enceladus-f26.atlassian.net/jira/software/projects/SCRUM/boards/1) · [Demo branch: main](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/main/)
 

@@ -1,0 +1,165 @@
+# Reservation service: SCRUM-71 integration
+
+The Reservation service checks accounts and resources through the existing backend
+APIs. It owns reservation, allocation, and check-in storage; it does not read the
+backend's user or resource tables. No JWT signing secret is needed here.
+
+## Request flow
+
+1. `auth.py` reads the incoming bearer token.
+2. `accounts.py` forwards it to backend `GET /api/v1/users/me`. The backend verifies
+   the JWT and the account's current active status; the service validates the
+   returned ID and role. This happens again on every incoming request.
+3. `modules/reservations/dependencies.py` supplies the verified user ID and a
+   resource-lookup function to the endpoint. Booking accepts students and
+   administrators; personal history requires a student.
+4. `resources.py` forwards the same token to backend
+   `GET /api/v1/resources/{id}`. Both calls share a client for the incoming request,
+   and that client is closed afterward.
+5. `modules/reservations/service.py` applies booking rules or reads owner-filtered
+   history using the service's own database session.
+
+The resource lookup validates the returned ID. Booking uses inventory status and
+room/equipment kind. History uses ID, name, kind, and location, including for
+inactive resources. History summaries reflect current catalog information, not
+a snapshot from when the reservation was created. Each distinct resource is
+looked up once per history request; an empty history needs no resource calls.
+
+## Configuration and standalone startup
+
+Copy `.env.example` to `.env` inside this directory if it does not already exist.
+The settings are read when the process starts; restart after changing them.
+
+| Setting | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Dedicated Reservation-service PostgreSQL database using `postgresql+psycopg`. |
+| `BACKEND_API_URL` | Backend origin, such as `http://localhost:8000`; omit `/api/v1`. |
+| `BACKEND_TIMEOUT_SECONDS` | HTTP operation timeout; default `2`, greater than zero and at most `30`. |
+| `RESERVATION_MAX_DURATION_MINUTES` | Maximum booking duration; default `120`, minimum `15`. |
+| `RESERVATION_ADVANCE_DAYS` | Maximum advance booking window; default `7`. |
+
+The example database hostname `host.docker.internal` is for a container reaching
+PostgreSQL through the Windows host. When running Python directly on Windows,
+use `localhost` instead. Similarly, use `http://host.docker.internal:8000` when a
+standalone container must reach a backend published on the Windows host. On a
+shared Compose network, the backend origin is `http://backend:8000`.
+
+For native development, start and migrate the existing backend using the root
+README. Create a separate PostgreSQL database named `allocat_reservations`, owned
+by your development database user, and set the service's `DATABASE_URL` to it.
+Do not point both migration histories at the same database schema: their booking
+table names overlap.
+
+From `reservation-service/`, with Python 3.12+ installed, run:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8002
+```
+
+This initializes an empty service database; it does not copy existing backend
+bookings or perform a production cutover. The backend remains on port `8000`,
+Waitlist normally uses `8001`, and this example uses `8002` for reservations.
+The Reservation service's `/docs` page exposes both reservation endpoints.
+
+## Endpoint behavior
+
+| Request | Result |
+| --- | --- |
+| `POST /api/v1/reservations` with an active student/admin token | Existing booking rules, a `201` confirmation, and ownership from the verified account. |
+| `GET /api/v1/reservations` with an active student token | Only that student's history, newest start time first, with resource summaries. |
+| Missing, invalid, expired, or inactive-account token | `401` and `WWW-Authenticate: Bearer`. |
+| Administrator requests personal history | `403 STUDENT_ROLE_REQUIRED`. |
+| Confirmed missing resource during booking | `404 RESOURCE_NOT_FOUND`. |
+| Confirmed missing resource in history | Booking remains; `resource` is `null` and `resourceId` is preserved. |
+| Resource not `ACTIVE`, or overlapping booking | Existing `409` error. |
+| Invalid booking fields or times | Existing `422` error. |
+| Backend unavailable, unexpected response, or malformed API data | `503`, `retryable: true`, and `Retry-After: 5`. |
+
+A `503` is no longer an unconditional placeholder. Account and resource outages
+are reported as `ACCOUNT_CHECK_UNAVAILABLE` and `RESOURCE_SERVICE_UNAVAILABLE`,
+respectively. Requests do not continue with an unverified account, and backend
+failures are not treated as missing resources. The client may retry; the service
+does not automatically replay booking requests.
+
+## Repeatable verification
+
+Run the following commands from the repository root with Docker Desktop running.
+Both stacks use separate project names, internal networks, no published ports,
+and temporary database storage. They do not mount your development database or
+inject development credentials into the applications. The example credentials
+are isolated test fixtures.
+
+### Unit, API, migration, and PostgreSQL tests
+
+```powershell
+docker compose -p allocat-reservation-tests -f reservation-service/compose.test.yml up --build --abort-on-container-exit --exit-code-from tests
+```
+
+This includes simulated backend responses, malformed data, timeouts, permissions,
+ownership, missing resources, room/equipment deadlines, and database overlap and
+transaction constraints. Deliberately rejected database operations can print
+PostgreSQL `ERROR` messages; the test runner's final `OK` and exit code determine
+whether the suite passed.
+
+### Actual backend and Reservation-service HTTP integration
+
+```powershell
+docker compose -p allocat-reservation-integration -f reservation-service/compose.integration.yml up --build --abort-on-container-exit --exit-code-from live-tests
+```
+
+This starts the existing backend and actual Reservation service, each with a
+separate temporary PostgreSQL database. It applies both migration histories,
+seeds fictional backend accounts, and generates a backend-only JWT secret.
+`integration/test_backend_integration.py` exercises real login, account checks,
+resource APIs, booking, and history with no HTTP mocks or endpoint overrides.
+
+The five live checks cover:
+
+- Student/admin booking, student history privacy, conflicts, adjacent intervals,
+  saved room/equipment deadlines, and storage ownership.
+- Current resource status and deleted resources appearing correctly in history.
+- Account suspension and role changes taking effect with an already-issued token.
+- Missing/invalid tokens and the student-only history rule.
+- Real connection failure through an additional Reservation instance configured
+  with an unreachable backend; both endpoints return retryable `503` responses
+  without saving bookings.
+
+The live checks change fixtures through SQL only in their isolated test databases
+to simulate account/catalog administration and inspect stored results. Application
+requests themselves use the backend APIs. The live runner refuses database names
+other than `backend_integration` and `reservations_integration`.
+
+Both commands stop their containers when tests finish. To remove the stopped test
+containers and networks, run:
+
+```powershell
+docker compose -p allocat-reservation-tests -f reservation-service/compose.test.yml down
+docker compose -p allocat-reservation-integration -f reservation-service/compose.integration.yml down
+```
+
+Temporary database contents disappear when the database containers stop.
+
+### Verified results
+
+On October 20, 2026, both documented commands completed with exit code `0`:
+
+| Suite | Result |
+| --- | --- |
+| Unit, API, migration, and PostgreSQL tests | 91 passed; no skips. |
+| Actual backend and Reservation-service integration | 5 passed; no skips. |
+
+The live run used the repository's actual backend and production Reservation
+Dockerfiles, real backend-issued tokens, and separate PostgreSQL 16 databases.
+No development data was used or changed.
+
+## Remaining extraction work
+
+The root application Compose file and frontend still use the original backend's
+booking route. SCRUM-72 covers availability APIs and catalog integration;
+SCRUM-73 covers the application startup/routing and health endpoints; SCRUM-74
+covers final extraction/cutover verification. This test-only Compose stack does
+not switch the frontend or change the application's deployment configuration.
+The existing Bitbucket pipeline does not yet run these Reservation-service suites.

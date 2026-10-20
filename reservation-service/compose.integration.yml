@@ -1,0 +1,100 @@
+# Isolated verification only: no published ports or persistent database volumes.
+services:
+  backend-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: checkpoint
+      POSTGRES_PASSWORD: checkpoint_only
+      POSTGRES_DB: backend_integration
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U checkpoint -d backend_integration"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  reservation-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: checkpoint
+      POSTGRES_PASSWORD: checkpoint_only
+      POSTGRES_DB: reservations_integration
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U checkpoint -d reservations_integration"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  backend:
+    build: ../backend
+    environment:
+      APP_ENV: test
+      DATABASE_URL: postgresql+psycopg://checkpoint:checkpoint_only@backend-db:5432/backend_integration
+    volumes:
+      - ../alembic:/app/alembic:ro
+      - ../alembic.ini:/app/alembic.ini:ro
+    command:
+      - sh
+      - -c
+      - >-
+        export JWT_SECRET=$$(python -c 'import secrets; print(secrets.token_urlsafe(48))') &&
+        python -m alembic upgrade head &&
+        python -m app.seed &&
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    depends_on:
+      backend-db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+
+  reservation:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://checkpoint:checkpoint_only@reservation-db:5432/reservations_integration
+      BACKEND_API_URL: http://backend:8000
+      BACKEND_TIMEOUT_SECONDS: 2
+    command: ["sh", "-c", "python -m alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    depends_on:
+      reservation-db: {condition: service_healthy}
+      backend: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  reservation-unavailable:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://checkpoint:checkpoint_only@reservation-db:5432/reservations_integration
+      BACKEND_API_URL: http://127.0.0.1:9
+      BACKEND_TIMEOUT_SECONDS: 0.2
+    depends_on:
+      reservation: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  live-tests:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+    environment:
+      LIVE_BACKEND_API_URL: http://backend:8000
+      LIVE_RESERVATION_API_URL: http://reservation:8000
+      LIVE_UNAVAILABLE_API_URL: http://reservation-unavailable:8000
+      LIVE_BACKEND_DATABASE_URL: postgresql+psycopg://checkpoint:checkpoint_only@backend-db:5432/backend_integration
+      LIVE_RESERVATION_DATABASE_URL: postgresql+psycopg://checkpoint:checkpoint_only@reservation-db:5432/reservations_integration
+    command: ["python", "-m", "unittest", "discover", "-s", "integration", "-v"]
+    depends_on:
+      reservation: {condition: service_healthy}
+      reservation-unavailable: {condition: service_healthy}
+
+networks:
+  default:
+    internal: true
