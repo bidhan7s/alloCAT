@@ -74,6 +74,68 @@ def get_personal_reservations(
     return PersonalReservationsResponse(items=items)
 
 
+def cancel_reservation(
+    db: Session, user_id: int, reservation_id: int
+) -> dict[str, str]:
+    """Cancel an owner's future confirmed booking and release its claim atomically."""
+    try:
+        reservation = db.scalar(
+            select(Reservation)
+            .where(
+                Reservation.id == reservation_id,
+                Reservation.user_id == user_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if reservation is None:
+            raise reservation_error(
+                404, "RESERVATION_NOT_FOUND", "That reservation could not be found."
+            )
+        if reservation.status != "CONFIRMED":
+            raise reservation_error(
+                409,
+                "RESERVATION_NOT_CANCELLABLE",
+                "Only confirmed reservations can be cancelled.",
+            )
+
+        allocation = db.scalar(
+            select(ResourceAllocation)
+            .where(ResourceAllocation.reservation_id == reservation.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if allocation is None or allocation.released_at is not None:
+            raise reservation_error(
+                500, "INTERNAL_ERROR", "Something went wrong. Please try again."
+            )
+
+        now = datetime.now(UTC)
+        if now >= reservation.start_time:
+            raise reservation_error(
+                409,
+                "RESERVATION_ALREADY_STARTED",
+                "Reservations can only be cancelled before their start time.",
+            )
+
+        reservation.status = "CANCELLED"
+        reservation.cancelled_at = now
+        reservation.released_at = now
+        allocation.released_at = now
+        result = {
+            "id": str(reservation.id),
+            "status": "CANCELLED",
+            "cancelledAt": now.isoformat(),
+            "releasedAt": now.isoformat(),
+        }
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return result
+
+
 @dataclass(frozen=True)
 class BookingResource:
     """The resource information needed for booking, supplied by the API adapter."""

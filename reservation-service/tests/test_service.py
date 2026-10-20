@@ -142,6 +142,264 @@ class BookingServiceTests(unittest.TestCase):
                 settings=self.settings,
             )
 
+    def _cancel(self, reservation_id, *, user_id=7):
+        with Session(self.engine) as session:
+            return self.service.cancel_reservation(session, user_id, int(reservation_id))
+
+    def _cancellation_snapshot(self, reservation_id):
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT * FROM reservations WHERE id = :id"
+            ), {"id": int(reservation_id)}).mappings().one()
+            allocation = connection.execute(text(
+                "SELECT * FROM resource_allocations WHERE reservation_id = :id"
+            ), {"id": int(reservation_id)}).mappings().one()
+            return dict(reservation), dict(allocation)
+
+    def test_cancellation_preserves_history_and_releases_room_or_equipment(self):
+        for resource_id, kind in ((1, "ROOM"), (2, "EQUIPMENT")):
+            with self.subTest(kind=kind):
+                self.lookup.return_value = self.service.BookingResource(
+                    id=resource_id, status="ACTIVE", kind=kind,
+                )
+                booking = self._book(resource_id=resource_id)
+                before_reservation, before_allocation = self._cancellation_snapshot(booking["id"])
+
+                result = self._cancel(booking["id"])
+
+                reservation, allocation = self._cancellation_snapshot(booking["id"])
+                self.assertEqual(result, {
+                    "id": booking["id"], "status": "CANCELLED",
+                    "cancelledAt": NOW.isoformat(), "releasedAt": NOW.isoformat(),
+                })
+                self.assertEqual(reservation["status"], "CANCELLED")
+                self.assertEqual(reservation["cancelled_at"], NOW)
+                self.assertEqual(reservation["released_at"], NOW)
+                self.assertEqual(allocation["released_at"], NOW)
+                for field in ("id", "user_id", "resource_id", "start_time", "end_time",
+                              "created_at", "checkin_deadline"):
+                    self.assertEqual(reservation[field], before_reservation[field])
+                for field in ("id", "reservation_id", "resource_id", "start_time",
+                              "end_time", "created_at"):
+                    self.assertEqual(allocation[field], before_allocation[field])
+                with Session(self.engine) as session:
+                    history = self.service.list_personal_reservations(session, 7)
+                    saved = next(row for row in history if str(row.id) == booking["id"])
+                    self.assertEqual(saved.status, "CANCELLED")
+
+    def test_cancellation_hides_other_owners_and_missing_reservations(self):
+        booking = self._book()
+        before = self._cancellation_snapshot(booking["id"])
+        for reservation_id, user_id in ((booking["id"], 8), (999999, 7)):
+            with self.subTest(reservation_id=reservation_id, user_id=user_id):
+                with self.assertRaises(HTTPException) as caught:
+                    self._cancel(reservation_id, user_id=user_id)
+                self.assertEqual(caught.exception.status_code, 404)
+                self.assertEqual(caught.exception.detail["code"], "RESERVATION_NOT_FOUND")
+                self.assertEqual(self._cancellation_snapshot(booking["id"]), before)
+
+    def test_cancellation_rejects_exact_start_and_later_without_changes(self):
+        booking = self._book()
+        before = self._cancellation_snapshot(booking["id"])
+        for moment in (START, START + timedelta(microseconds=1), END):
+            with self.subTest(moment=moment):
+                self.service.datetime.now.return_value = moment
+                with self.assertRaises(HTTPException) as caught:
+                    self._cancel(booking["id"])
+                self.assertEqual(caught.exception.status_code, 409)
+                self.assertEqual(caught.exception.detail["code"], "RESERVATION_ALREADY_STARTED")
+                self.assertEqual(self._cancellation_snapshot(booking["id"]), before)
+
+    def test_cancellation_accepts_one_microsecond_before_start(self):
+        booking = self._book()
+        moment = START - timedelta(microseconds=1)
+        self.service.datetime.now.return_value = moment
+        self._cancel(booking["id"])
+        reservation, allocation = self._cancellation_snapshot(booking["id"])
+        self.assertEqual(reservation["cancelled_at"], moment)
+        self.assertEqual(allocation["released_at"], moment)
+
+    def test_cancellation_rejects_every_other_status_without_changes(self):
+        statuses = ("AWAITING_CHECKIN", "ACTIVE", "COMPLETED", "CANCELLED", "NO_SHOW", "EXPIRED")
+        for index, status in enumerate(statuses):
+            with self.subTest(status=status):
+                start = START + timedelta(hours=index)
+                booking = self._book(start=start, end=start + timedelta(hours=1))
+                with self.engine.begin() as connection:
+                    connection.execute(text(
+                        "UPDATE reservations SET status = :status, "
+                        "cancelled_at = :cancelled_at, "
+                        "no_show_at = :no_show_at, "
+                        "completed_at = :completed_at, "
+                        "released_at = CASE WHEN :held THEN NULL ELSE :now END WHERE id = :id"
+                    ), {"id": int(booking["id"]), "status": status, "now": NOW,
+                        "cancelled_at": NOW if status == "CANCELLED" else None,
+                        "no_show_at": NOW if status == "NO_SHOW" else None,
+                        "completed_at": NOW if status == "COMPLETED" else None,
+                        "held": status in ("AWAITING_CHECKIN", "ACTIVE")})
+                    if status not in ("AWAITING_CHECKIN", "ACTIVE"):
+                        connection.execute(text(
+                            "UPDATE resource_allocations SET released_at = :now "
+                            "WHERE reservation_id = :id"
+                        ), {"now": NOW, "id": int(booking["id"])})
+                before = self._cancellation_snapshot(booking["id"])
+                with self.assertRaises(HTTPException) as caught:
+                    self._cancel(booking["id"])
+                self.assertEqual(caught.exception.status_code, 409)
+                self.assertEqual(caught.exception.detail["code"], "RESERVATION_NOT_CANCELLABLE")
+                self.assertEqual(self._cancellation_snapshot(booking["id"]), before)
+
+    def test_repeated_cancellation_preserves_original_timestamps(self):
+        booking = self._book()
+        self._cancel(booking["id"])
+        before = self._cancellation_snapshot(booking["id"])
+        self.service.datetime.now.return_value = NOW + timedelta(minutes=1)
+        with self.assertRaises(HTTPException) as caught:
+            self._cancel(booking["id"])
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(self._cancellation_snapshot(booking["id"]), before)
+
+    def test_cancellation_failure_after_flush_rolls_back_both_records(self):
+        booking = self._book()
+        before = self._cancellation_snapshot(booking["id"])
+        with Session(self.engine) as session:
+            def fail_commit():
+                session.flush()
+                raise RuntimeError("Simulated failure before commit")
+
+            with patch.object(session, "commit", side_effect=fail_commit):
+                with self.assertRaisesRegex(RuntimeError, "Simulated failure"):
+                    self.service.cancel_reservation(session, 7, int(booking["id"]))
+            self.assertFalse(session.in_transaction())
+        self.assertEqual(self._cancellation_snapshot(booking["id"]), before)
+        self.assertEqual(self._cancel(booking["id"])["status"], "CANCELLED")
+
+    def test_cancellation_makes_slot_available_for_another_student(self):
+        booking = self._book()
+        with self.assertRaises(HTTPException) as caught:
+            self._book(user_id=8)
+        self.assertEqual(caught.exception.status_code, 409)
+        self._cancel(booking["id"])
+        replacement = self._book(user_id=8)
+        self.assertNotEqual(replacement["id"], booking["id"])
+        self.assertEqual(replacement["status"], "CONFIRMED")
+        reservation, allocation = self._cancellation_snapshot(booking["id"])
+        self.assertEqual(reservation["status"], "CANCELLED")
+        self.assertEqual(allocation["released_at"], NOW)
+
+    def test_inconsistent_allocation_is_rejected_and_rolled_back(self):
+        booking = self._book()
+        before = self._cancellation_snapshot(booking["id"])
+        statements = (
+            "DELETE FROM resource_allocations WHERE reservation_id = :id",
+            "UPDATE resource_allocations SET released_at = :now WHERE reservation_id = :id",
+        )
+        for statement in statements:
+            with self.subTest(statement=statement):
+                # Deferred constraints allow an inconsistent intermediate state,
+                # but it must never be committed as a successful cancellation.
+                with Session(self.engine) as session:
+                    session.execute(text(statement), {"id": int(booking["id"]), "now": NOW})
+                    with self.assertRaises(HTTPException) as caught:
+                        self.service.cancel_reservation(session, 7, int(booking["id"]))
+                    self.assertEqual(caught.exception.status_code, 500)
+                    self.assertEqual(caught.exception.detail["code"], "INTERNAL_ERROR")
+                    self.assertFalse(session.in_transaction())
+                self.assertEqual(self._cancellation_snapshot(booking["id"]), before)
+
+    def test_simultaneous_cancellations_have_one_winner(self):
+        booking = self._book()
+        barrier = Barrier(2)
+
+        def attempt():
+            barrier.wait(timeout=10)
+            try:
+                return self._cancel(booking["id"])["status"]
+            except HTTPException as error:
+                self.assertEqual(error.status_code, 409)
+                return error.detail["code"]
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(attempt) for _ in range(2)]
+            results = [future.result(timeout=30) for future in futures]
+        self.assertEqual(sorted(results), ["CANCELLED", "RESERVATION_NOT_CANCELLABLE"])
+        reservation, allocation = self._cancellation_snapshot(booking["id"])
+        self.assertEqual(reservation["cancelled_at"], NOW)
+        self.assertEqual(reservation["released_at"], NOW)
+        self.assertEqual(allocation["released_at"], NOW)
+
+    def test_cancellation_refreshes_a_previously_loaded_reservation(self):
+        from app.models import Reservation
+
+        booking = self._book()
+        with Session(self.engine) as session:
+            cached = session.get(Reservation, int(booking["id"]))
+            self.assertEqual(cached.status, "CONFIRMED")
+            self._cancel(booking["id"])
+            before = self._cancellation_snapshot(booking["id"])
+            with self.assertRaises(HTTPException) as caught:
+                self.service.cancel_reservation(session, 7, int(booking["id"]))
+            self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(self._cancellation_snapshot(booking["id"]), before)
+
+    def test_cancellation_route_authenticates_and_persists_atomic_release(self):
+        from app.auth import get_backend_client
+        from app.core.config import get_settings
+        from app.core.db import get_db
+        from app.main import app
+
+        booking = self._book(user_id=17)
+        before_reservation, before_allocation = self._cancellation_snapshot(booking["id"])
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            self.assertEqual(request.url.path, "/api/v1/users/me")
+            self.assertEqual(request.headers["Authorization"], "Bearer existing-token")
+            return httpx.Response(200, json={"id": "17", "role": "student"})
+
+        def database():
+            with Session(self.engine) as session:
+                yield session
+
+        backend_client = self.enterContext(
+            httpx.Client(transport=httpx.MockTransport(handler))
+        )
+        previous = app.dependency_overrides.copy()
+        self.addCleanup(setattr, app, "dependency_overrides", previous)
+        # Keep the real account check, cancellation context, route, and service.
+        app.dependency_overrides = {
+            get_db: database,
+            get_settings: lambda: self.settings,
+            get_backend_client: lambda: backend_client,
+        }
+        client = self.enterContext(TestClient(app))
+
+        response = client.post(
+            f"/api/v1/reservations/{booking['id']}/cancel",
+            headers={"Authorization": "Bearer existing-token"},
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {
+            "id": booking["id"], "status": "CANCELLED",
+            "cancelledAt": "2030-01-05T14:00:00Z",
+            "releasedAt": "2030-01-05T14:00:00Z",
+        })
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(len(requests), 1)
+        reservation, allocation = self._cancellation_snapshot(booking["id"])
+        self.assertEqual(reservation["status"], "CANCELLED")
+        self.assertEqual(reservation["cancelled_at"], NOW)
+        self.assertEqual(reservation["released_at"], NOW)
+        self.assertEqual(allocation["released_at"], NOW)
+        self.assertEqual(reservation["id"], before_reservation["id"])
+        self.assertEqual(reservation["user_id"], 17)
+        self.assertEqual(reservation["start_time"], before_reservation["start_time"])
+        self.assertEqual(reservation["end_time"], before_reservation["end_time"])
+        self.assertEqual(allocation["id"], before_allocation["id"])
+        self.assertEqual(allocation["reservation_id"], reservation["id"])
+
     def test_booking_route_uses_backend_apis_and_persists_resource_deadlines(self):
         from app.auth import get_backend_client
         from app.core.config import get_settings

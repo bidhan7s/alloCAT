@@ -72,3 +72,17 @@ def get_personal_reservations_context(
     return PersonalReservationsContext(
         user_id=int(account.id), get_resource=get_resource,
     )
+
+
+@dataclass(frozen=True)
+class CancellationContext:
+    """Verified active student identity required for cancellation."""
+
+    user_id: int
+
+
+def get_cancellation_context(
+    account: Annotated[CurrentAccount, Depends(require_student)],
+) -> CancellationContext:
+    """Provide the verified student's identity for cancellation."""
+    return CancellationContext(user_id=int(account.id))

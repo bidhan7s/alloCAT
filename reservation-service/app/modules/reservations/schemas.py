@@ -54,6 +54,17 @@ class ReservationCreated(BaseModel):
     created_at: datetime
 
 
+class ReservationCancelled(BaseModel):
+    """Describe a successful cancellation with its recorded release time."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    id: str
+    status: Literal["CANCELLED"]
+    cancelled_at: AwareDatetime
+    released_at: AwareDatetime
+
+
 class ReservationResourceSummary(BaseModel):
     """Resource API information displayed alongside reservation history."""
 
