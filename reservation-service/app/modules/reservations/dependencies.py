@@ -8,13 +8,17 @@ import httpx
 from fastapi import Depends
 
 from app.accounts import CurrentAccount
-from app.auth import get_backend_client, get_bearer_token, get_current_account
+from app.auth import (
+    get_backend_client,
+    get_bearer_token,
+    get_current_account,
+    require_student,
+)
 from app.core.config import Settings, get_settings
 
-from app.modules.reservations.errors import reservation_error
 from app.modules.reservations.schemas import ReservationResourceSummary
 from app.modules.reservations.service import BookingResource
-from app.resources import fetch_booking_resource
+from app.resources import fetch_booking_resource, fetch_resource_summary
 
 
 @dataclass(frozen=True)
@@ -55,10 +59,16 @@ class PersonalReservationsContext:
     get_resource: Callable[[int], ReservationResourceSummary | None]
 
 
-def get_personal_reservations_context() -> PersonalReservationsContext:
-    """SCRUM-71 will supply current-student checks and resource API integration."""
-    raise reservation_error(
-        503,
-        "PERSONAL_RESERVATIONS_DEPENDENCIES_UNAVAILABLE",
-        "Personal reservations are temporarily unavailable. Please try again later.",
+def get_personal_reservations_context(
+    account: Annotated[CurrentAccount, Depends(require_student)],
+    token: Annotated[str, Depends(get_bearer_token)],
+    client: Annotated[httpx.Client, Depends(get_backend_client)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> PersonalReservationsContext:
+    """Provide the verified student's identity and current resource summaries."""
+    def get_resource(resource_id: int) -> ReservationResourceSummary | None:
+        return fetch_resource_summary(resource_id, token, client, settings)
+
+    return PersonalReservationsContext(
+        user_id=int(account.id), get_resource=get_resource,
     )

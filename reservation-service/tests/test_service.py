@@ -357,40 +357,93 @@ class BookingServiceTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 503)
         self.assertEqual(caught.exception.detail["code"], "RESOURCE_SERVICE_UNAVAILABLE")
 
-    def test_get_route_runs_real_owner_query_with_test_context(self):
-        from fastapi.testclient import TestClient
+    def test_get_route_runs_owner_query_with_real_account_and_resource_adapters(self):
+        from app.auth import get_backend_client
+        from app.core.config import get_settings
         from app.core.db import get_db
         from app.main import app
-        from app.modules.reservations.dependencies import (
-            PersonalReservationsContext, get_personal_reservations_context,
-        )
 
         own = self._book()
-        self._book(start=END, end=END + timedelta(hours=1), user_id=8)
-        lookup = Mock(return_value=self._resource_summary())
+        newer = self._book(start=END, end=END + timedelta(hours=1))
+        self.lookup.return_value = self.service.BookingResource(
+            id=2, status="ACTIVE", kind="ROOM",
+        )
+        self._book(resource_id=2, user_id=8)
+        requests = []
+        resource_response = httpx.Response(
+            200, json={**self._resource_summary().model_dump(), "status": "RETIRED"},
+        )
+
+        def handler(request):
+            requests.append(request)
+            self.assertEqual(request.headers["Authorization"], "Bearer existing-token")
+            if request.url.path == "/api/v1/users/me":
+                return httpx.Response(200, json={"id": "7", "role": "student"})
+            self.assertEqual(request.url.path, "/api/v1/resources/1")
+            return resource_response
 
         def database_session():
             with Session(self.engine) as session:
                 yield session
 
+        backend_client = self.enterContext(
+            httpx.Client(transport=httpx.MockTransport(handler))
+        )
         previous = app.dependency_overrides.copy()
         self.addCleanup(setattr, app, "dependency_overrides", previous)
         app.dependency_overrides = {
             get_db: database_session,
-            get_personal_reservations_context: lambda: PersonalReservationsContext(7, lookup),
+            get_settings: lambda: self.settings,
+            get_backend_client: lambda: backend_client,
         }
         with TestClient(app) as client:
-            response = client.get("/api/v1/reservations?userId=8")
+            response = client.get(
+                "/api/v1/reservations?userId=8",
+                headers={"Authorization": "Bearer existing-token"},
+            )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.headers["cache-control"], "no-store")
-        self.assertEqual(response.json(), {"items": [{
-            "id": own["id"], "resourceId": "1",
-            "resource": {"id": "1", "name": "Study room", "kind": "ROOM",
-                         "location": "Library"},
-            "startTime": "2030-01-06T14:00:00Z",
-            "endTime": "2030-01-06T15:00:00Z", "status": "CONFIRMED",
-        }]})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertEqual(response.json(), {"items": [
+                {
+                    "id": newer["id"], "resourceId": "1",
+                    "resource": self._resource_summary().model_dump(),
+                    "startTime": "2030-01-06T15:00:00Z",
+                    "endTime": "2030-01-06T16:00:00Z", "status": "CONFIRMED",
+                },
+                {
+                    "id": own["id"], "resourceId": "1",
+                    "resource": self._resource_summary().model_dump(),
+                    "startTime": "2030-01-06T14:00:00Z",
+                    "endTime": "2030-01-06T15:00:00Z", "status": "CONFIRMED",
+                },
+            ]})
+            self.assertEqual(
+                [request.url.path for request in requests],
+                ["/api/v1/users/me", "/api/v1/resources/1"],
+            )
+
+            resource_response = httpx.Response(
+                404, json={"detail": {"code": "RESOURCE_NOT_FOUND"}},
+            )
+            requests.clear()
+            missing = client.get(
+                "/api/v1/reservations", headers={"Authorization": "Bearer existing-token"},
+            )
+            self.assertEqual(missing.status_code, 200)
+            items = missing.json()["items"]
+            self.assertEqual([item["id"] for item in items], [newer["id"], own["id"]])
+            self.assertTrue(all(item["resource"] is None for item in items))
+            self.assertEqual(len(requests), 2)
+
+            resource_response = httpx.Response(500)
+            unavailable = client.get(
+                "/api/v1/reservations", headers={"Authorization": "Bearer existing-token"},
+            )
+            self.assertEqual(unavailable.status_code, 503)
+            self.assertTrue(unavailable.json()["detail"]["retryable"])
+
+        self.assertEqual(self._counts(), (3, 3))
 
     def test_room_booking_saves_both_records_and_deadline(self):
         result = self._book()
