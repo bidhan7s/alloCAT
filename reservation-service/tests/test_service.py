@@ -11,7 +11,9 @@ from threading import Barrier
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+import httpx
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
@@ -139,6 +141,81 @@ class BookingServiceTests(unittest.TestCase):
                 get_resource=self.lookup,
                 settings=self.settings,
             )
+
+    def test_booking_route_uses_backend_apis_and_persists_resource_deadlines(self):
+        from app.auth import get_backend_client
+        from app.core.config import get_settings
+        from app.core.db import get_db
+        from app.main import app
+
+        requests = []
+        role = "student"
+        kind = "ROOM"
+
+        def handler(request):
+            requests.append(request)
+            if request.url.path == "/api/v1/users/me":
+                return httpx.Response(200, json={"id": "17", "role": role})
+            self.assertEqual(request.url.path, "/api/v1/resources/1")
+            return httpx.Response(
+                200, json={"id": "1", "status": "ACTIVE", "kind": kind},
+            )
+
+        def database():
+            with Session(self.engine) as session:
+                yield session
+
+        backend_client = self.enterContext(
+            httpx.Client(transport=httpx.MockTransport(handler))
+        )
+        previous = app.dependency_overrides.copy()
+        self.addCleanup(setattr, app, "dependency_overrides", previous)
+        app.dependency_overrides = {
+            get_db: database,
+            get_settings: lambda: self.settings,
+            get_backend_client: lambda: backend_client,
+        }
+        client = self.enterContext(TestClient(app))
+
+        cases = [
+            ("student", "ROOM"), ("administrator", "ROOM"),
+            ("student", "EQUIPMENT"), ("administrator", "EQUIPMENT"),
+        ]
+        for index, (role, kind) in enumerate(cases):
+            with self.subTest(role=role, kind=kind):
+                requests.clear()
+                start = START + timedelta(hours=index)
+                end = start + timedelta(hours=1)
+                response = client.post(
+                    "/api/v1/reservations",
+                    headers={"Authorization": "Bearer existing-token"},
+                    json={
+                        "resourceId": 1,
+                        "startTime": start.isoformat(),
+                        "endTime": end.isoformat(),
+                    },
+                )
+
+                self.assertEqual(response.status_code, 201, response.text)
+                self.assertEqual(response.json()["userId"], "17")
+                self.assertEqual(
+                    [request.url.path for request in requests],
+                    ["/api/v1/users/me", "/api/v1/resources/1"],
+                )
+                with Session(self.engine) as session:
+                    reservation = session.get(
+                        self.service.Reservation, int(response.json()["id"]),
+                    )
+                    self.assertEqual(reservation.user_id, 17)
+                    self.assertEqual(reservation.allocation.resource_id, 1)
+                    self.assertEqual(reservation.allocation.start_time, start)
+                    self.assertEqual(reservation.allocation.end_time, end)
+                    expected_deadline = (
+                        start + timedelta(minutes=15) if kind == "ROOM" else None
+                    )
+                    self.assertEqual(reservation.checkin_deadline, expected_deadline)
+
+        self.assertEqual(self._counts(), (4, 4))
 
     def test_personal_list_excludes_other_users(self):
         own = self._book()

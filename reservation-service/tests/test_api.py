@@ -106,8 +106,8 @@ class BookingApiTests(unittest.TestCase):
         ))
         self.create_booking.assert_not_called()
 
-    def test_unconnected_integration_returns_503(self):
-        # Restore the real placeholder dependency for this test.
+    def test_real_booking_dependency_requires_authentication(self):
+        # Restore the real dependency; anonymous requests must not reach booking.
         self.app.dependency_overrides.pop(
             self.context_dependency
         )
@@ -116,11 +116,12 @@ class BookingApiTests(unittest.TestCase):
             "/api/v1/reservations", json=self.body
         )
 
-        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.status_code, 401)
         self.assertEqual(
             response.json()["detail"]["code"],
-            "BOOKING_DEPENDENCIES_UNAVAILABLE",
+            "AUTHENTICATION_REQUIRED",
         )
+        self.assertEqual(response.headers["WWW-Authenticate"], "Bearer")
         self.create_booking.assert_not_called()
 
     def test_booking_conflict_preserves_error_response(self):

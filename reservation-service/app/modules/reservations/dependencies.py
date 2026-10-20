@@ -2,10 +2,19 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Annotated
+
+import httpx
+from fastapi import Depends
+
+from app.accounts import CurrentAccount
+from app.auth import get_backend_client, get_bearer_token, get_current_account
+from app.core.config import Settings, get_settings
 
 from app.modules.reservations.errors import reservation_error
 from app.modules.reservations.schemas import ReservationResourceSummary
 from app.modules.reservations.service import BookingResource
+from app.resources import fetch_booking_resource
 
 
 @dataclass(frozen=True)
@@ -16,13 +25,22 @@ class BookingContext:
     get_resource: Callable[[int], BookingResource | None]
 
 
-def get_booking_context() -> BookingContext:
-    """SCRUM-71 will supply authentication and resource API integration."""
-    raise reservation_error(
-        503,
-        "BOOKING_DEPENDENCIES_UNAVAILABLE",
-        "Booking is temporarily unavailable. Please try again later.",
-    )
+def get_booking_context(
+    account: Annotated[CurrentAccount, Depends(get_current_account)],
+    token: Annotated[str, Depends(get_bearer_token)],
+    client: Annotated[httpx.Client, Depends(get_backend_client)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> BookingContext:
+    """Book for the verified account using resource information from the API."""
+    def get_resource(resource_id: int) -> BookingResource | None:
+        resource = fetch_booking_resource(resource_id, token, client, settings)
+        if resource is None:
+            return None
+        return BookingResource(
+            id=int(resource.id), status=resource.status, kind=resource.kind,
+        )
+
+    return BookingContext(user_id=int(account.id), get_resource=get_resource)
 
 
 @dataclass(frozen=True)
