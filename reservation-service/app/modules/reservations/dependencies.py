@@ -72,3 +72,19 @@ def get_personal_reservations_context(
     return PersonalReservationsContext(
         user_id=int(account.id), get_resource=get_resource,
     )
+
+
+@dataclass(frozen=True)
+class CancellationContext:
+    """Verified active student identity required for cancellation."""
+
+    user_id: int
+
+
+def get_cancellation_context() -> CancellationContext:
+    """SCRUM-71 will supply token validation and current-student checks."""
+    raise reservation_error(
+        503,
+        "CANCELLATION_DEPENDENCIES_UNAVAILABLE",
+        "Cancellation is temporarily unavailable. Please try again later.",
+    )
