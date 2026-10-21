@@ -33,7 +33,11 @@ class ReservationContractRoute(APIRoute):
         async def route_handler(request: Request) -> Response:
             try:
                 response = await original_handler(request)
-            except HTTPException:
+            except HTTPException as exc:
+                exc.headers = {
+                    **(exc.headers or {}),
+                    "Cache-Control": "no-store",
+                }
                 raise
             except RequestValidationError as exc:
                 return JSONResponse(
