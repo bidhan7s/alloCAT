@@ -81,10 +81,8 @@ class CancellationContext:
     user_id: int
 
 
-def get_cancellation_context() -> CancellationContext:
-    """SCRUM-71 will supply token validation and current-student checks."""
-    raise reservation_error(
-        503,
-        "CANCELLATION_DEPENDENCIES_UNAVAILABLE",
-        "Cancellation is temporarily unavailable. Please try again later.",
-    )
+def get_cancellation_context(
+    account: Annotated[CurrentAccount, Depends(require_student)],
+) -> CancellationContext:
+    """Provide the verified student's identity for cancellation."""
+    return CancellationContext(user_id=int(account.id))
