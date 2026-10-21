@@ -342,6 +342,64 @@ class BookingServiceTests(unittest.TestCase):
             self.assertEqual(caught.exception.status_code, 409)
         self.assertEqual(self._cancellation_snapshot(booking["id"]), before)
 
+    def test_cancellation_route_authenticates_and_persists_atomic_release(self):
+        from app.auth import get_backend_client
+        from app.core.config import get_settings
+        from app.core.db import get_db
+        from app.main import app
+
+        booking = self._book(user_id=17)
+        before_reservation, before_allocation = self._cancellation_snapshot(booking["id"])
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            self.assertEqual(request.url.path, "/api/v1/users/me")
+            self.assertEqual(request.headers["Authorization"], "Bearer existing-token")
+            return httpx.Response(200, json={"id": "17", "role": "student"})
+
+        def database():
+            with Session(self.engine) as session:
+                yield session
+
+        backend_client = self.enterContext(
+            httpx.Client(transport=httpx.MockTransport(handler))
+        )
+        previous = app.dependency_overrides.copy()
+        self.addCleanup(setattr, app, "dependency_overrides", previous)
+        # Keep the real account check, cancellation context, route, and service.
+        app.dependency_overrides = {
+            get_db: database,
+            get_settings: lambda: self.settings,
+            get_backend_client: lambda: backend_client,
+        }
+        client = self.enterContext(TestClient(app))
+
+        response = client.post(
+            f"/api/v1/reservations/{booking['id']}/cancel",
+            headers={"Authorization": "Bearer existing-token"},
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {
+            "id": booking["id"], "status": "CANCELLED",
+            "cancelledAt": "2030-01-05T14:00:00Z",
+            "releasedAt": "2030-01-05T14:00:00Z",
+        })
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(len(requests), 1)
+        reservation, allocation = self._cancellation_snapshot(booking["id"])
+        self.assertEqual(reservation["status"], "CANCELLED")
+        self.assertEqual(reservation["cancelled_at"], NOW)
+        self.assertEqual(reservation["released_at"], NOW)
+        self.assertEqual(allocation["released_at"], NOW)
+        self.assertEqual(reservation["id"], before_reservation["id"])
+        self.assertEqual(reservation["user_id"], 17)
+        self.assertEqual(reservation["start_time"], before_reservation["start_time"])
+        self.assertEqual(reservation["end_time"], before_reservation["end_time"])
+        self.assertEqual(allocation["id"], before_allocation["id"])
+        self.assertEqual(allocation["reservation_id"], reservation["id"])
+
     def test_booking_route_uses_backend_apis_and_persists_resource_deadlines(self):
         from app.auth import get_backend_client
         from app.core.config import get_settings
