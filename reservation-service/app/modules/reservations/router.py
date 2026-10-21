@@ -18,15 +18,14 @@ from app.modules.reservations.errors import ReservationContractRoute
 from app.modules.reservations.schemas import (
     PersonalReservationsResponse,
     ReservationCancelled,
-    ReservationCreated,
     ReservationCreateBody,
+    ReservationCreated,
 )
 from app.modules.reservations.service import (
     cancel_reservation,
     create_reservation,
     get_personal_reservations,
 )
-
 
 reservations_router = APIRouter(
     prefix="/api/v1/reservations",
