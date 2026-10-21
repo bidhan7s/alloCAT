@@ -4,6 +4,10 @@ WORKDIR /app
 COPY requirements.lock .
 RUN pip install --no-cache-dir -r requirements.lock
 COPY app ./app
+COPY alembic.ini .
+COPY alembic ./alembic
+COPY pyproject.toml .
+COPY tests ./tests
 
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8001
