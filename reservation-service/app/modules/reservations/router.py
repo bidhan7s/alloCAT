@@ -1,24 +1,31 @@
-"""HTTP endpoints for booking and personal reservation history."""
+"""HTTP endpoints for booking, personal history, and cancellation."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Path, status
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db, settings
 from app.modules.reservations.dependencies import (
     BookingContext,
+    CancellationContext,
     PersonalReservationsContext,
     get_booking_context,
+    get_cancellation_context,
     get_personal_reservations_context,
 )
 from app.modules.reservations.errors import ReservationContractRoute
 from app.modules.reservations.schemas import (
     PersonalReservationsResponse,
+    ReservationCancelled,
     ReservationCreated,
     ReservationCreateBody,
 )
-from app.modules.reservations.service import create_reservation, get_personal_reservations
+from app.modules.reservations.service import (
+    cancel_reservation,
+    create_reservation,
+    get_personal_reservations,
+)
 
 
 reservations_router = APIRouter(
@@ -41,6 +48,20 @@ def personal_reservations(
         context.user_id,
         get_resource=context.get_resource,
     )
+
+
+@reservations_router.post(
+    "/{reservation_id}/cancel",
+    status_code=status.HTTP_200_OK,
+    response_model=ReservationCancelled,
+)
+def cancel(
+    reservation_id: Annotated[int, Path(gt=0, le=9223372036854775807)],
+    context: Annotated[CancellationContext, Depends(get_cancellation_context)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, str]:
+    """Cancel a future confirmed reservation owned by the verified student."""
+    return cancel_reservation(db, context.user_id, reservation_id)
 
 
 @reservations_router.post(
