@@ -3,18 +3,19 @@
 import os
 import subprocess
 import sys
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
@@ -719,6 +720,358 @@ class BookingServiceTests(unittest.TestCase):
             deadline, START + timedelta(minutes=15)
         )
         self.lookup.assert_called_once_with(1)
+
+    def test_mark_no_show_releases_an_overdue_room_booking(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.no_show import mark_no_show
+
+        with Session(self.engine) as session:
+            self.assertTrue(mark_no_show(session, reservation_id, deadline))
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.status, "NO_SHOW")
+        self.assertEqual(reservation.no_show_at, deadline)
+        self.assertEqual(reservation.released_at, deadline)
+        self.assertEqual(allocation.released_at, deadline)
+
+    def test_mark_no_show_failure_after_flush_rolls_back_both_records(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.no_show import mark_no_show
+
+        with Session(self.engine) as session:
+            def fail_commit():
+                session.flush()
+                raise RuntimeError("Simulated failure before commit")
+
+            with patch.object(session, "commit", side_effect=fail_commit):
+                with self.assertRaisesRegex(
+                    RuntimeError, "Simulated failure before commit"
+                ):
+                    mark_no_show(session, reservation_id, deadline)
+            self.assertFalse(session.in_transaction())
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.status, "CONFIRMED")
+        self.assertIsNone(reservation.no_show_at)
+        self.assertIsNone(reservation.released_at)
+        self.assertIsNone(allocation.released_at)
+
+    def test_simultaneous_mark_no_show_has_one_winner(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.no_show import mark_no_show
+
+        barrier = Barrier(2)
+
+        def attempt():
+            barrier.wait(timeout=10)
+            with Session(self.engine) as session:
+                return mark_no_show(session, reservation_id, deadline)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(attempt) for _ in range(2)]
+            results = [future.result(timeout=30) for future in futures]
+
+        self.assertEqual(sorted(results), [False, True])
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.status, "NO_SHOW")
+        self.assertIsNotNone(reservation.no_show_at)
+        self.assertEqual(reservation.no_show_at, deadline)
+        self.assertEqual(reservation.released_at, reservation.no_show_at)
+        self.assertEqual(allocation.released_at, reservation.no_show_at)
+
+    def test_mark_no_show_waits_for_check_in_transaction(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.models import CheckIn, Reservation
+        from app.modules.reservations.no_show import mark_no_show
+
+        no_show_pid = Event()
+        pid_holder = []
+
+        with Session(self.engine) as check_in_session:
+            check_in_session.execute(
+                select(Reservation)
+                .where(Reservation.id == reservation_id)
+                .with_for_update()
+            )
+            check_in_session.add(CheckIn(
+                reservation_id=reservation_id,
+                checked_in_at=deadline,
+                method="QR",
+            ))
+            check_in_session.execute(
+                text("UPDATE reservations SET status = 'ACTIVE' WHERE id = :id"),
+                {"id": reservation_id},
+            )
+            check_in_session.flush()
+
+            def attempt_no_show():
+                with Session(self.engine) as session:
+                    pid_holder.append(session.scalar(text("SELECT pg_backend_pid()")))
+                    no_show_pid.set()
+                    return mark_no_show(session, reservation_id, deadline)
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(attempt_no_show)
+                self.assertTrue(no_show_pid.wait(timeout=10))
+
+                wait_deadline = time.monotonic() + 10
+                while True:
+                    with self.engine.connect() as connection:
+                        waiting = connection.execute(text(
+                            "SELECT wait_event_type "
+                            "FROM pg_stat_activity "
+                            "WHERE pid = :pid"
+                        ), {"pid": pid_holder[0]}).scalar()
+                    if waiting == "Lock":
+                        break
+                    if time.monotonic() >= wait_deadline:
+                        check_in_session.rollback()
+                        self.fail("No-show session did not wait on the reservation lock")
+
+                check_in_session.commit()
+                self.assertFalse(future.result(timeout=30))
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.status, "ACTIVE")
+        self.assertIsNone(reservation.no_show_at)
+        self.assertIsNone(reservation.released_at)
+        self.assertIsNone(allocation.released_at)
+
+    def test_retrying_mark_no_show_preserves_original_times(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.no_show import mark_no_show
+
+        with Session(self.engine) as session:
+            self.assertTrue(mark_no_show(session, reservation_id, deadline))
+
+        with Session(self.engine) as session:
+            self.assertFalse(mark_no_show(
+                session, reservation_id, deadline + timedelta(minutes=1)
+            ))
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.no_show_at, deadline)
+        self.assertEqual(reservation.released_at, deadline)
+        self.assertEqual(allocation.released_at, deadline)
+
+    def test_mark_no_show_skips_booking_with_check_in(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.models import CheckIn
+        from app.modules.reservations.no_show import mark_no_show
+
+        with Session(self.engine) as session:
+            session.add(CheckIn(
+                reservation_id=reservation_id,
+                checked_in_at=deadline,
+                method="QR",
+            ))
+            session.commit()
+
+        with Session(self.engine) as session:
+            self.assertFalse(mark_no_show(session, reservation_id, deadline))
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.status, "CONFIRMED")
+        self.assertIsNone(reservation.no_show_at)
+        self.assertIsNone(reservation.released_at)
+        self.assertIsNone(allocation.released_at)
+
+    def test_mark_no_show_skips_before_checkin_deadline(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.no_show import mark_no_show
+
+        with Session(self.engine) as session:
+            self.assertFalse(mark_no_show(
+                session, reservation_id, deadline - timedelta(microseconds=1)
+            ))
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.status, "CONFIRMED")
+        self.assertIsNone(reservation.no_show_at)
+        self.assertIsNone(reservation.released_at)
+        self.assertIsNone(allocation.released_at)
+
+    def test_mark_no_show_skips_active_booking(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.begin() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+            connection.execute(text(
+                "UPDATE reservations SET status = 'ACTIVE' WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.no_show import mark_no_show
+
+        with Session(self.engine) as session:
+            self.assertFalse(mark_no_show(session, reservation_id, deadline))
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.status, "ACTIVE")
+        self.assertIsNone(reservation.no_show_at)
+        self.assertIsNone(reservation.released_at)
+        self.assertIsNone(allocation.released_at)
+
+    def test_mark_no_show_skips_equipment_booking_without_deadline(self):
+        self.lookup.return_value = self.service.BookingResource(
+            id=1,
+            status="ACTIVE",
+            kind="EQUIPMENT",
+        )
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.no_show import mark_no_show
+
+        with Session(self.engine) as session:
+            self.assertFalse(mark_no_show(
+                session, reservation_id, END + timedelta(hours=1)
+            ))
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertIsNone(deadline)
+        self.assertEqual(reservation.status, "CONFIRMED")
+        self.assertIsNone(reservation.no_show_at)
+        self.assertIsNone(reservation.released_at)
+        self.assertIsNone(allocation.released_at)
 
     def test_overdue_checkin_query_includes_deadline_boundary(self):
         result = self._book()
