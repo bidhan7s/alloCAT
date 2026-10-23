@@ -1,4 +1,31 @@
-import { apiFetch } from "../../api";
+import { apiFetch, type ApiRequest } from "../../api";
+
+export interface ReservationResource {
+  id: string;
+  name: string;
+  kind: "ROOM" | "EQUIPMENT";
+  location: string;
+}
+
+export interface PersonalReservation {
+  id: string;
+  resourceId: string;
+  resource: ReservationResource | null;
+  startTime: string;
+  endTime: string;
+  status: string;
+}
+
+export interface PersonalReservationsResponse {
+  items: PersonalReservation[];
+}
+
+export function getPersonalReservations(
+  request: ApiRequest,
+  signal: AbortSignal,
+): Promise<PersonalReservationsResponse> {
+  return request<PersonalReservationsResponse>("/v1/reservations", { signal });
+}
 
 export interface ReservationCreated {
   id: string;
