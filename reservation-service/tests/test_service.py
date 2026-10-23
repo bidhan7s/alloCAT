@@ -787,6 +787,46 @@ class BookingServiceTests(unittest.TestCase):
         self.assertIsNone(reservation.released_at)
         self.assertIsNone(allocation.released_at)
 
+    def test_simultaneous_mark_no_show_has_one_winner(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.no_show import mark_no_show
+
+        barrier = Barrier(2)
+
+        def attempt():
+            barrier.wait(timeout=10)
+            with Session(self.engine) as session:
+                return mark_no_show(session, reservation_id, deadline)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(attempt) for _ in range(2)]
+            results = [future.result(timeout=30) for future in futures]
+
+        self.assertEqual(sorted(results), [False, True])
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.status, "NO_SHOW")
+        self.assertIsNotNone(reservation.no_show_at)
+        self.assertEqual(reservation.no_show_at, deadline)
+        self.assertEqual(reservation.released_at, reservation.no_show_at)
+        self.assertEqual(allocation.released_at, reservation.no_show_at)
+
     def test_retrying_mark_no_show_preserves_original_times(self):
         result = self._book()
         reservation_id = int(result["id"])
