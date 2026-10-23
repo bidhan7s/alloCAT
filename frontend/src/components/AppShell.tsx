@@ -25,6 +25,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </Link>
           <AccountNavigation items={[
             { to: "/resources", label: "Catalog" },
+            { to: "/my-reservations", label: "My Reservations", roles: ["student"] },
             { to: "/admin/resources", label: "Manage resources", roles: ["administrator"] },
           ]} />
         </div>
