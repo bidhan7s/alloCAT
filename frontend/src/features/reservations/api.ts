@@ -20,6 +20,23 @@ export interface PersonalReservationsResponse {
   items: PersonalReservation[];
 }
 
+export interface ReservationCancelled {
+  id: string;
+  status: "CANCELLED";
+  cancelledAt: string;
+  releasedAt: string;
+}
+
+export function cancelReservation(
+  request: ApiRequest,
+  reservationId: string,
+): Promise<ReservationCancelled> {
+  return request<ReservationCancelled>(
+    `/v1/reservations/${encodeURIComponent(reservationId)}/cancel`,
+    { method: "POST" },
+  );
+}
+
 export function getPersonalReservations(
   request: ApiRequest,
   signal: AbortSignal,
