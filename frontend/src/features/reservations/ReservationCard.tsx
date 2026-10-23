@@ -1,4 +1,9 @@
-import type { PersonalReservation } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+
+import { useAuth } from "../auth/context";
+import { cancelReservation, type PersonalReservation, type PersonalReservationsResponse } from "./api";
+import { canCancelReservation } from "./eligibility";
 import { formatTimeRange } from "./format";
 
 const statusDisplay: Record<string, { label: string; className: string }> = {
@@ -12,6 +17,43 @@ const statusDisplay: Record<string, { label: string; className: string }> = {
 };
 
 export function ReservationCard({ reservation }: { reservation: PersonalReservation }) {
+  const { user, request } = useAuth();
+  const client = useQueryClient();
+  const [now, setNow] = useState(Date.now);
+  const submitting = useRef(false);
+  const cancellation = useMutation({
+    mutationFn: () => cancelReservation(request, reservation.id),
+    onMutate: () => client.cancelQueries({ queryKey: ["personal-reservations", user?.id] }),
+    onSuccess: async (result) => {
+      const queryKey = ["personal-reservations", user?.id];
+      await client.cancelQueries({ queryKey });
+      client.setQueryData<PersonalReservationsResponse>(queryKey, (previous) => previous ? {
+        ...previous,
+        items: previous.items.map((item) => item.id === result.id ? { ...item, status: result.status } : item),
+      } : previous);
+    },
+  });
+
+  useEffect(() => {
+    const remaining = Date.parse(reservation.startTime) - Date.now();
+    if (reservation.status !== "CONFIRMED" || !Number.isFinite(remaining) || remaining <= 0) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.min(remaining, 2_147_483_647));
+    return () => window.clearTimeout(timer);
+  }, [reservation.startTime, reservation.status, now]);
+
+  async function handleCancel() {
+    if (submitting.current || !canCancelReservation(reservation, Date.now())) return;
+    submitting.current = true;
+    try {
+      await cancellation.mutateAsync();
+    } catch {
+      // The mutation error is displayed in the card below.
+    } finally {
+      submitting.current = false;
+      setNow(Date.now());
+    }
+  }
+
   const resource = reservation.resource;
   const status = statusDisplay[reservation.status] ?? {
     label: "Status unavailable",
@@ -41,6 +83,22 @@ export function ReservationCard({ reservation }: { reservation: PersonalReservat
           </time>
         </dd>
       </dl>
+      {canCancelReservation(reservation, now) && (
+        <button
+          type="button"
+          className="mt-4 inline-flex min-h-11 max-w-full items-center justify-center rounded-md border border-error bg-surface px-5 py-2.5 font-semibold text-error transition duration-150 ease-out hover:bg-error hover:text-on-error active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-60"
+          disabled={cancellation.isPending}
+          aria-label={`Cancel reservation for ${resource?.name ?? `Resource ${reservation.resourceId}`}`}
+          onClick={() => void handleCancel()}
+        >
+          {cancellation.isPending ? "Cancelling..." : "Cancel reservation"}
+        </button>
+      )}
+      {cancellation.isError && (
+        <p role="alert" className="mt-4 rounded-md border border-error bg-error-container p-4 text-primary">
+          Cancellation failed. {cancellation.error.message}
+        </p>
+      )}
     </article>
   );
 }
