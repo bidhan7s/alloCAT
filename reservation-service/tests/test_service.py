@@ -851,6 +851,38 @@ class BookingServiceTests(unittest.TestCase):
         self.assertIsNone(reservation.released_at)
         self.assertIsNone(allocation.released_at)
 
+    def test_mark_no_show_skips_active_booking(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.begin() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+            connection.execute(text(
+                "UPDATE reservations SET status = 'ACTIVE' WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.no_show import mark_no_show
+
+        with Session(self.engine) as session:
+            self.assertFalse(mark_no_show(session, reservation_id, deadline))
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.status, "ACTIVE")
+        self.assertIsNone(reservation.no_show_at)
+        self.assertIsNone(reservation.released_at)
+        self.assertIsNone(allocation.released_at)
+
     def test_overdue_checkin_query_includes_deadline_boundary(self):
         result = self._book()
         reservation_id = int(result["id"])
