@@ -749,6 +749,44 @@ class BookingServiceTests(unittest.TestCase):
         self.assertEqual(reservation.released_at, deadline)
         self.assertEqual(allocation.released_at, deadline)
 
+    def test_mark_no_show_failure_after_flush_rolls_back_both_records(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.no_show import mark_no_show
+
+        with Session(self.engine) as session:
+            def fail_commit():
+                session.flush()
+                raise RuntimeError("Simulated failure before commit")
+
+            with patch.object(session, "commit", side_effect=fail_commit):
+                with self.assertRaisesRegex(
+                    RuntimeError, "Simulated failure before commit"
+                ):
+                    mark_no_show(session, reservation_id, deadline)
+            self.assertFalse(session.in_transaction())
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.status, "CONFIRMED")
+        self.assertIsNone(reservation.no_show_at)
+        self.assertIsNone(reservation.released_at)
+        self.assertIsNone(allocation.released_at)
+
     def test_retrying_mark_no_show_preserves_original_times(self):
         result = self._book()
         reservation_id = int(result["id"])
