@@ -4,6 +4,7 @@ import { AppShell } from "./components/AppShell";
 import { AuthForm } from "./features/auth/AuthForm";
 import { useAuth } from "./features/auth/context";
 import { RequireAccess } from "./features/auth/RequireAccess";
+import { MyReservationsPage } from "./features/reservations/MyReservationsPage";
 import { ReservationPage } from "./features/reservations/ReservationPage";
 import { BrowseCatalogPage } from "./features/resources/BrowseCatalogPage";
 import { BrowseDetailPage } from "./features/resources/BrowseDetailPage";
@@ -22,6 +23,9 @@ export default function App() {
             <Route path=":resourceId" element={<BrowseDetailPage />} />
           </Route>
           <Route path="/reserve" element={<ReservationPage />} />
+        </Route>
+        <Route element={<RequireAccess roles={["student"]} />}>
+          <Route path="/my-reservations" element={<MyReservationsPage />} />
         </Route>
         <Route path="/forbidden" element={<section className="welcome-card mx-auto max-w-2xl" aria-labelledby="access-title">
           <h1 id="access-title">No access</h1><p className="page-purpose">You don't have access to this page.</p>
