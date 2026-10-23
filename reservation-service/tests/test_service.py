@@ -883,6 +883,43 @@ class BookingServiceTests(unittest.TestCase):
         self.assertIsNone(reservation.released_at)
         self.assertIsNone(allocation.released_at)
 
+    def test_mark_no_show_skips_equipment_booking_without_deadline(self):
+        self.lookup.return_value = self.service.BookingResource(
+            id=1,
+            status="ACTIVE",
+            kind="EQUIPMENT",
+        )
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.modules.reservations.no_show import mark_no_show
+
+        with Session(self.engine) as session:
+            self.assertFalse(mark_no_show(
+                session, reservation_id, END + timedelta(hours=1)
+            ))
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertIsNone(deadline)
+        self.assertEqual(reservation.status, "CONFIRMED")
+        self.assertIsNone(reservation.no_show_at)
+        self.assertIsNone(reservation.released_at)
+        self.assertIsNone(allocation.released_at)
+
     def test_overdue_checkin_query_includes_deadline_boundary(self):
         result = self._book()
         reservation_id = int(result["id"])
