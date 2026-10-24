@@ -159,6 +159,8 @@ No development data was used or changed.
 
 The root application Compose file and frontend still use the original backend's
 booking route. SCRUM-72 covers availability APIs and catalog integration;
+its [batch availability contract](../specs/scrum-72-batch-availability.md) defines
+the planned endpoint, authentication, batching, pagination, and failure behavior.
 SCRUM-73 covers the application startup/routing and health endpoints; SCRUM-74
 covers final extraction/cutover verification. This test-only Compose stack does
 not switch the frontend or change the application's deployment configuration.
