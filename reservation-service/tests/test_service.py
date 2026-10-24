@@ -941,6 +941,195 @@ class BookingServiceTests(unittest.TestCase):
         self.assertEqual(reservation.released_at, deadline)
         self.assertEqual(allocation.released_at, deadline)
 
+    def test_run_no_show_pass_releases_an_overdue_room_booking(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.worker import run_no_show_pass
+
+        changed = run_no_show_pass(
+            deadline,
+            lambda: Session(self.engine),
+        )
+
+        self.assertEqual(changed, 1)
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.status, "NO_SHOW")
+        self.assertEqual(reservation.no_show_at, deadline)
+        self.assertEqual(reservation.released_at, deadline)
+        self.assertEqual(allocation.released_at, deadline)
+
+    def test_worker_restart_processes_booking_missed_while_stopped(self):
+        first = self._book()
+        first_id = int(first["id"])
+        second_start = START + timedelta(hours=2)
+
+        with self.engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE reservations "
+                    "SET checkin_deadline = now() - interval '1 second' "
+                    "WHERE id = :id"
+                ),
+                {"id": first_id},
+            )
+
+        processes = []
+
+        def stop(process):
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+
+        self.addCleanup(lambda: [stop(process) for process in processes])
+
+        def start_worker():
+            process = subprocess.Popen(
+                [sys.executable, "-m", "app.worker"],
+                cwd=ROOT,
+                env={**os.environ, "DATABASE_URL": self.database_url},
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            processes.append(process)
+            return process
+
+        def wait_for_no_show(reservation_id):
+            timeout = time.monotonic() + 15
+            while time.monotonic() < timeout:
+                with self.engine.connect() as connection:
+                    row = connection.execute(text(
+                        "SELECT status, no_show_at, released_at "
+                        "FROM reservations WHERE id = :id"
+                    ), {"id": reservation_id}).one()
+                if row.status == "NO_SHOW":
+                    return row
+                time.sleep(0.1)
+            self.fail(f"Worker did not process reservation {reservation_id}")
+
+        start_worker()
+        first_state = wait_for_no_show(first_id)
+        first_release = first_state.released_at
+        stop(processes[0])
+
+        second = self._book(start=second_start, end=second_start + timedelta(hours=1))
+        second_id = int(second["id"])
+        with self.engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE reservations "
+                    "SET checkin_deadline = now() - interval '1 second' "
+                    "WHERE id = :id"
+                ),
+                {"id": second_id},
+            )
+
+        start_worker()
+        second_state = wait_for_no_show(second_id)
+
+        with self.engine.connect() as connection:
+            first_after_restart = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": first_id}).one()
+            second_allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": second_id}).one()
+
+        self.assertEqual(first_state.status, "NO_SHOW")
+        self.assertEqual(first_state.no_show_at, first_release)
+        self.assertEqual(first_after_restart.status, "NO_SHOW")
+        self.assertEqual(first_after_restart.no_show_at, first_state.no_show_at)
+        self.assertEqual(first_after_restart.released_at, first_release)
+        self.assertEqual(second_state.status, "NO_SHOW")
+        self.assertEqual(second_state.no_show_at, second_state.released_at)
+        self.assertEqual(second_allocation.released_at, second_state.released_at)
+
+    def test_run_no_show_pass_continues_after_candidate_failure(self):
+        bookings = [
+            self._book(
+                start=START + timedelta(hours=offset),
+                end=START + timedelta(hours=offset + 1),
+            )
+            for offset in (0, 2, 4)
+        ]
+        reservation_ids = [int(booking["id"]) for booking in bookings]
+
+        with self.engine.connect() as connection:
+            deadlines = [
+                connection.scalar(text(
+                    "SELECT checkin_deadline FROM reservations WHERE id = :id"
+                ), {"id": reservation_id})
+                for reservation_id in reservation_ids
+            ]
+
+        from app import worker
+        from app.modules.reservations.no_show import mark_no_show as real_mark_no_show
+
+        def mark_middle_no_show(session, reservation_id, as_of):
+            if reservation_id == reservation_ids[1]:
+                raise RuntimeError("Simulated middle-candidate failure")
+            return real_mark_no_show(session, reservation_id, as_of)
+
+        with patch.object(worker, "mark_no_show", side_effect=mark_middle_no_show):
+            with self.assertLogs("app.worker", level="ERROR") as logs:
+                changed = worker.run_no_show_pass(
+                    deadlines[-1],
+                    lambda: Session(self.engine),
+                )
+
+        self.assertEqual(changed, 2)
+        self.assertTrue(any(
+            str(reservation_ids[1]) in message for message in logs.output
+        ))
+
+        with self.engine.connect() as connection:
+            reservations = connection.execute(text(
+                "SELECT id, status, no_show_at, released_at "
+                "FROM reservations ORDER BY id"
+            )).all()
+            allocations = connection.execute(text(
+                "SELECT reservation_id, released_at "
+                "FROM resource_allocations ORDER BY reservation_id"
+            )).all()
+
+        self.assertEqual(
+            reservations,
+            [
+                (reservation_ids[0], "NO_SHOW", deadlines[-1], deadlines[-1]),
+                (reservation_ids[1], "CONFIRMED", None, None),
+                (reservation_ids[2], "NO_SHOW", deadlines[2], deadlines[2]),
+            ],
+        )
+        self.assertEqual(
+            allocations,
+            [
+                (reservation_ids[0], deadlines[-1]),
+                (reservation_ids[1], None),
+                (reservation_ids[2], deadlines[2]),
+            ],
+        )
+
     def test_mark_no_show_failure_after_flush_rolls_back_both_records(self):
         result = self._book()
         reservation_id = int(result["id"])

@@ -5,6 +5,7 @@ must obtain account and resource information through the backend APIs.
 """
 
 import os
+import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -155,6 +156,47 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
             })
         with self.backend_db.connect() as connection:
             self.assertEqual(connection.scalar(text("SELECT count(*) FROM reservations")), 0)
+
+    def test_worker_releases_overdue_room_booking(self):
+        room = self.create_resource()
+        booking = self.book(self.booking_body(room))
+        self.assertEqual(booking.status_code, 201, booking.text)
+        reservation_id = int(booking.json()["id"])
+
+        with self.reservation_db.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE reservations "
+                    "SET checkin_deadline = now() - interval '1 second' "
+                    "WHERE id = :id"
+                ),
+                {"id": reservation_id},
+            )
+
+        started_at = time.monotonic()
+        deadline = started_at + 40
+        row = None
+        while time.monotonic() < deadline:
+            with self.reservation_db.connect() as connection:
+                row = connection.execute(text(
+                    "SELECT r.status, r.no_show_at, r.released_at, "
+                    "a.released_at AS allocation_released_at "
+                    "FROM reservations r "
+                    "JOIN resource_allocations a "
+                    "ON a.reservation_id = r.id "
+                    "WHERE r.id = :id"
+                ), {"id": reservation_id}).one()
+            if row.status == "NO_SHOW":
+                break
+            time.sleep(0.25)
+
+        elapsed = time.monotonic() - started_at
+        print(f"worker processed reservation {reservation_id} in {elapsed:.2f}s")
+        self.assertIsNotNone(row)
+        self.assertEqual(row.status, "NO_SHOW")
+        self.assertIsNotNone(row.no_show_at)
+        self.assertEqual(row.released_at, row.no_show_at)
+        self.assertEqual(row.allocation_released_at, row.released_at)
 
     def test_resource_changes_and_deletion_are_visible_without_copying_data(self):
         resource = self.create_resource()

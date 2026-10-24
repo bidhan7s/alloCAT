@@ -12,6 +12,35 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+  reservation-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${RESERVATION_POSTGRES_DB:-allocat_reservations}
+      POSTGRES_USER: ${RESERVATION_POSTGRES_USER:-allocat_reservation}
+      POSTGRES_PASSWORD: ${RESERVATION_POSTGRES_PASSWORD:-reservation_dev_only}
+    volumes: [reservation_postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  reservation-migrate:
+    build: ./reservation-service
+    environment:
+      DATABASE_URL: postgresql+psycopg://${RESERVATION_POSTGRES_USER:-allocat_reservation}:${RESERVATION_POSTGRES_PASSWORD:-reservation_dev_only}@reservation-db:5432/${RESERVATION_POSTGRES_DB:-allocat_reservations}
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    depends_on:
+      reservation-db:
+        condition: service_healthy
+  reservation-worker:
+    build: ./reservation-service
+    environment:
+      DATABASE_URL: postgresql+psycopg://${RESERVATION_POSTGRES_USER:-allocat_reservation}:${RESERVATION_POSTGRES_PASSWORD:-reservation_dev_only}@reservation-db:5432/${RESERVATION_POSTGRES_DB:-allocat_reservations}
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      reservation-migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
   backend:
     build: ./backend
     environment:
@@ -48,4 +77,5 @@ services:
     depends_on: [backend]
 volumes:
   postgres_data:
+  reservation_postgres_data:
   frontend_node_modules:
