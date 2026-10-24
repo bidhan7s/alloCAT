@@ -110,8 +110,7 @@ def filter_resources(
             resource=resource,
             is_available=_availability_for(resource, filters, unavailable_ids),
         )
-        for resource in resources
-        if _matches_resource(resource, filters)
+        for resource in matching_resources(filters, resources)
     ]
     results.sort(key=_sort_key)
 
@@ -129,6 +128,13 @@ def filter_resources(
         total_items=total_items,
         total_pages=total_pages,
     )
+
+
+def matching_resources(
+    filters: ResourceFilters, resources: Sequence[CatalogResource],
+) -> list[CatalogResource]:
+    """Select catalog candidates before requesting availability or taking a page."""
+    return [resource for resource in resources if _matches_resource(resource, filters)]
 
 
 def _matches_resource(resource: CatalogResource, filters: ResourceFilters) -> bool:

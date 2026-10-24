@@ -1,5 +1,10 @@
 # Resource Filter Behavior and Availability API
 
+> Sprint 2 integration: [SCRUM-72 batch availability contract](scrum-72-batch-availability.md)
+> defines Reservation-service allocation reads for both existing catalog paths.
+> This document is the original Sprint 1 design; the SCRUM-72 contract identifies
+> current validation rules that supersede its provisional assumptions.
+
 ## Purpose
 
 Define how students filter Allocat resources by category, minimum capacity, features, and reservation time. This spec also defines validation rules for reservation time ranges, combined-filter behavior, and the API contract the React frontend will use to retrieve filtered resources and their availability.

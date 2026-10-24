@@ -6,7 +6,7 @@ import sys
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from threading import Barrier, Event
 from unittest.mock import Mock, patch
@@ -15,8 +15,9 @@ from uuid import uuid4
 import httpx
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 
@@ -102,8 +103,9 @@ class BookingServiceTests(unittest.TestCase):
             "DATABASE_URL": self.database_url,
         }):
             from app.core.config import Settings
-            from app.modules.reservations import service
+            from app.modules.reservations import availability, service
 
+        self.availability = availability
         self.service = service
         self.settings = Settings(
             _env_file=None,
@@ -146,6 +148,195 @@ class BookingServiceTests(unittest.TestCase):
     def _cancel(self, reservation_id, *, user_id=7):
         with Session(self.engine) as session:
             return self.service.cancel_reservation(session, user_id, int(reservation_id))
+
+    def _unavailable(self, resource_ids, *, start=START, end=END):
+        with Session(self.engine) as session:
+            return self.availability.unavailable_resource_ids(
+                session, resource_ids, start_time=start, end_time=end,
+            )
+
+    def test_batch_availability_only_returns_requested_blocked_resources(self):
+        self._book()
+        self.lookup.return_value = self.service.BookingResource(
+            id=3, status="ACTIVE", kind="EQUIPMENT",
+        )
+        self._book(resource_id=3)
+
+        self.assertEqual(self._unavailable([1, 2, 1]), frozenset({1}))
+        self.assertEqual(self._unavailable([2, 999]), frozenset())
+        self.assertEqual(self._counts(), (2, 2))
+
+    def test_batch_availability_detects_overlaps_but_allows_adjacent_slots(self):
+        self._book()
+        cases = [
+            (START, END, True),
+            (START - timedelta(minutes=15), START + timedelta(minutes=15), True),
+            (END - timedelta(minutes=15), END + timedelta(minutes=15), True),
+            (START - timedelta(minutes=15), END + timedelta(minutes=15), True),
+            (START + timedelta(minutes=15), END - timedelta(minutes=15), True),
+            (START - timedelta(hours=1), START, False),
+            (END, END + timedelta(hours=1), False),
+            (START - timedelta(hours=2), START - timedelta(hours=1), False),
+            (END + timedelta(hours=1), END + timedelta(hours=2), False),
+        ]
+        for start, end, blocked in cases:
+            with self.subTest(start=start, end=end):
+                self.assertEqual(
+                    self._unavailable([1], start=start, end=end),
+                    frozenset({1}) if blocked else frozenset(),
+                )
+
+        offset = timezone(timedelta(hours=-5))
+        self.assertEqual(
+            self._unavailable(
+                [1], start=START.astimezone(offset), end=END.astimezone(offset),
+            ),
+            frozenset({1}),
+        )
+
+    def test_batch_availability_updates_after_cancellation_and_rebooking(self):
+        reservation = self._book()
+        self.assertEqual(self._unavailable([1]), frozenset({1}))
+
+        self._cancel(reservation["id"])
+        self.assertEqual(self._unavailable([1]), frozenset())
+
+        self._book()
+        self.assertEqual(self._unavailable([1]), frozenset({1}))
+
+    def test_batch_availability_does_not_release_a_past_deadline_allocation(self):
+        self._book()
+        with patch.object(self.availability, "datetime") as clock:
+            clock.now.return_value = START + timedelta(minutes=16)
+
+            self.assertEqual(
+                self._unavailable([1], start=START + timedelta(minutes=30)),
+                frozenset({1}),
+            )
+
+    def test_batch_availability_includes_offers_and_deduplicates_resource_ids(self):
+        from app.models import ResourceAllocation
+
+        # Adjacent offers can both overlap a larger search interval.
+        with Session(self.engine) as session:
+            session.add_all([
+                ResourceAllocation(
+                    resource_id=1, offer_id=81, start_time=START,
+                    end_time=START + timedelta(minutes=30),
+                ),
+                ResourceAllocation(
+                    resource_id=1, offer_id=82,
+                    start_time=START + timedelta(minutes=30), end_time=END,
+                ),
+                ResourceAllocation(
+                    resource_id=2, offer_id=83, start_time=START, end_time=END,
+                    released_at=NOW,
+                ),
+            ])
+            session.commit()
+
+        self.assertEqual(self._unavailable([1, 2]), frozenset({1}))
+
+    def test_batch_availability_checks_500_resources_with_one_database_query(self):
+        from app.models import ResourceAllocation
+
+        with Session(self.engine) as session:
+            session.add_all([
+                ResourceAllocation(
+                    resource_id=resource_id, offer_id=resource_id,
+                    start_time=START, end_time=END,
+                )
+                for resource_id in range(1, 501, 2)
+            ])
+            session.commit()
+
+        statements = []
+
+        def record_statement(connection, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        event.listen(self.engine, "before_cursor_execute", record_statement)
+        try:
+            blocked = self._unavailable(list(range(1, 501)))
+        finally:
+            event.remove(self.engine, "before_cursor_execute", record_statement)
+
+        self.assertEqual(blocked, frozenset(range(1, 501, 2)))
+        self.assertEqual(len(statements), 1)
+
+    def test_batch_availability_skips_database_for_empty_candidates(self):
+        session = Mock(spec=Session)
+
+        self.assertEqual(
+            self.availability.unavailable_resource_ids(
+                session, [], start_time=START, end_time=END,
+            ),
+            frozenset(),
+        )
+        session.scalars.assert_not_called()
+
+    def test_batch_availability_propagates_database_failure(self):
+        session = Mock(spec=Session)
+        failure = OperationalError("SELECT", {}, RuntimeError("Database unavailable"))
+        session.scalars.side_effect = failure
+
+        with self.assertRaises(OperationalError) as error:
+            self.availability.unavailable_resource_ids(
+                session, [1, 2], start_time=START, end_time=END,
+            )
+
+        self.assertIs(error.exception, failure)
+
+    def test_availability_endpoint_reads_committed_booking_and_cancellation(self):
+        from app.auth import get_backend_client
+        from app.core.config import get_settings
+        from app.core.db import get_db
+        from app.main import app
+
+        reservation = self._book()
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            self.assertEqual(request.url.path, "/api/v1/users/me")
+            self.assertEqual(request.headers["Authorization"], "Bearer existing-token")
+            return httpx.Response(200, json={"id": "7", "role": "student"})
+
+        def backend_client():
+            with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+                yield client
+
+        def database():
+            with Session(self.engine) as session:
+                yield session
+
+        previous = app.dependency_overrides.copy()
+        self.addCleanup(setattr, app, "dependency_overrides", previous)
+        app.dependency_overrides = {
+            get_db: database,
+            get_settings: lambda: self.settings,
+            get_backend_client: backend_client,
+        }
+        with TestClient(app) as client:
+            for cancelled in (False, True):
+                if cancelled:
+                    self._cancel(reservation["id"])
+                response = client.post(
+                    "/api/v1/reservations/availability",
+                    headers={"Authorization": "Bearer existing-token"},
+                    json={
+                        "resourceIds": [1, 2],
+                        "startTime": START.isoformat(), "endTime": END.isoformat(),
+                    },
+                )
+
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["items"], [
+                    {"resourceId": "1", "isAvailable": cancelled},
+                    {"resourceId": "2", "isAvailable": True},
+                ])
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(self._counts(), (1, 1))
 
     def _cancellation_snapshot(self, reservation_id):
         with self.engine.connect() as connection:

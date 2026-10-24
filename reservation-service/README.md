@@ -62,7 +62,7 @@ python -m venv .venv
 This initializes an empty service database; it does not copy existing backend
 bookings or perform a production cutover. The backend remains on port `8000`,
 Waitlist normally uses `8001`, and this example uses `8002` for reservations.
-The Reservation service's `/docs` page exposes both reservation endpoints.
+The Reservation service's `/docs` page exposes its reservation endpoints.
 
 ## Endpoint behavior
 
@@ -70,6 +70,7 @@ The Reservation service's `/docs` page exposes both reservation endpoints.
 | --- | --- |
 | `POST /api/v1/reservations` with an active student/admin token | Existing booking rules, a `201` confirmation, and ownership from the verified account. |
 | `GET /api/v1/reservations` with an active student token | Only that student's history, newest start time first, with resource summaries. |
+| `POST /api/v1/reservations/availability` with an active student/admin token | Checks 1-500 resource IDs for an ordered, timezone-aware interval; returns one availability flag per unique ID and the interval in UTC. |
 | Missing, invalid, expired, or inactive-account token | `401` and `WWW-Authenticate: Bearer`. |
 | Administrator requests personal history | `403 STUDENT_ROLE_REQUIRED`. |
 | Confirmed missing resource during booking | `404 RESOURCE_NOT_FOUND`. |
@@ -83,6 +84,17 @@ are reported as `ACCOUNT_CHECK_UNAVAILABLE` and `RESOURCE_SERVICE_UNAVAILABLE`,
 respectively. Requests do not continue with an unverified account, and backend
 failures are not treated as missing resources. The client may retry; the service
 does not automatically replay booking requests.
+
+The [batch availability contract](../specs/scrum-72-batch-availability.md) defines
+the request and response. This read checks allocation claims, not resource
+existence or booking eligibility. Database unavailability returns retryable
+`503 AVAILABILITY_CHECK_UNAVAILABLE`; responses use `Cache-Control: no-store`.
+Both backend catalog paths, `GET /api/v1/resources/availability` and
+`GET /api/v1/resources`, can use this endpoint with
+`CATALOG_AVAILABILITY_SOURCE=reservation_service`. The default is `backend`,
+preserving the current app's source of truth. Keep the switch at its default until
+booking writes and existing booking data are ready for a coordinated cutover.
+The selected service path reports failures without falling back to backend data.
 
 ## Repeatable verification
 
@@ -112,11 +124,14 @@ docker compose -p allocat-reservation-integration -f reservation-service/compose
 
 This starts the existing backend and actual Reservation service, each with a
 separate temporary PostgreSQL database. It applies both migration histories,
-seeds fictional backend accounts, and generates a backend-only JWT secret.
-`integration/test_backend_integration.py` exercises real login, account checks,
-resource APIs, booking, and history with no HTTP mocks or endpoint overrides.
+seeds fictional backend accounts, and uses a shared test-only JWT key for the two
+backend instances. Reservation instances receive no signing key. The tests in
+`integration/` exercise real login, account checks, resource APIs, booking,
+history, and catalog availability with no HTTP mocks or endpoint overrides.
+Only this isolated stack enables `CATALOG_AVAILABILITY_SOURCE=reservation_service`;
+the normal application keeps its existing default.
 
-The five live checks cover:
+The live checks cover:
 
 - Student/admin booking, student history privacy, conflicts, adjacent intervals,
   saved room/equipment deadlines, and storage ownership.
@@ -126,6 +141,11 @@ The five live checks cover:
 - Real connection failure through an additional Reservation instance configured
   with an unreachable backend; both endpoints return retryable `503` responses
   without saving bookings.
+- Both catalog paths reflecting bookings, cancellation, adjacent slots, combined
+  filters, equipment types, sorting, counts, and pagination across 503 resources.
+- Direct batch availability authentication, response fields, and invalid input.
+- A second backend with an unreachable Reservation API returning `503`, while
+  no-time browsing and searches without matching candidates continue to work.
 
 The live checks change fixtures through SQL only in their isolated test databases
 to simulate account/catalog administration and inspect stored results. Application
@@ -151,6 +171,10 @@ On October 20, 2026, both documented commands completed with exit code `0`:
 | Unit, API, migration, and PostgreSQL tests | 91 passed; no skips. |
 | Actual backend and Reservation-service integration | 5 passed; no skips. |
 
+On October 23, 2026, the expanded SCRUM-72 live integration suite passed all
+12 checks with no skips and exit code `0`, including both catalog paths,
+cancellation, multi-batch pagination, and real dependency connection failures.
+
 The live run used the repository's actual backend and production Reservation
 Dockerfiles, real backend-issued tokens, and separate PostgreSQL 16 databases.
 No development data was used or changed.
@@ -159,6 +183,8 @@ No development data was used or changed.
 
 The root application Compose file and frontend still use the original backend's
 booking route. SCRUM-72 covers availability APIs and catalog integration;
+its [batch availability contract](../specs/scrum-72-batch-availability.md) defines
+the planned endpoint, authentication, batching, pagination, and failure behavior.
 SCRUM-73 covers the application startup/routing and health endpoints; SCRUM-74
 covers final extraction/cutover verification. This test-only Compose stack does
 not switch the frontend or change the application's deployment configuration.

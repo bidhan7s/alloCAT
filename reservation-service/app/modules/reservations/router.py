@@ -1,11 +1,18 @@
-"""HTTP endpoints for booking, personal history, and cancellation."""
+"""HTTP endpoints for booking, history, cancellation, and availability."""
 
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, status
+from sqlalchemy.exc import DisconnectionError, InterfaceError, OperationalError, TimeoutError
 from sqlalchemy.orm import Session
 
+from app.accounts import CurrentAccount
+from app.auth import get_current_account
 from app.core.db import get_db, settings
+from app.modules.reservations.availability import unavailable_resource_ids
+from app.modules.reservations.availability_schemas import (
+    AvailabilityItem, AvailabilityRequest, AvailabilityResponse,
+)
 from app.modules.reservations.dependencies import (
     BookingContext,
     CancellationContext,
@@ -14,7 +21,7 @@ from app.modules.reservations.dependencies import (
     get_cancellation_context,
     get_personal_reservations_context,
 )
-from app.modules.reservations.errors import ReservationContractRoute
+from app.modules.reservations.errors import ReservationContractRoute, reservation_error
 from app.modules.reservations.schemas import (
     PersonalReservationsResponse,
     ReservationCancelled,
@@ -32,6 +39,36 @@ reservations_router = APIRouter(
     tags=["reservations"],
     route_class=ReservationContractRoute,
 )
+
+
+@reservations_router.post("/availability", response_model=AvailabilityResponse)
+def availability(
+    body: AvailabilityRequest,
+    _account: Annotated[CurrentAccount, Depends(get_current_account)],
+    db: Annotated[Session, Depends(get_db)],
+) -> AvailabilityResponse:
+    """Check allocation claims for a verified student or administrator."""
+    try:
+        blocked = unavailable_resource_ids(
+            db, body.resource_ids, start_time=body.start_time, end_time=body.end_time,
+        )
+    except (DisconnectionError, InterfaceError, OperationalError, TimeoutError) as exc:
+        error = reservation_error(
+            503, "AVAILABILITY_CHECK_UNAVAILABLE",
+            "Availability could not be checked. Please try again.",
+        )
+        error.detail["retryable"] = True
+        error.headers = {"Retry-After": "5"}
+        raise error from exc
+
+    return AvailabilityResponse(
+        start_time=body.start_time,
+        end_time=body.end_time,
+        items=[
+            AvailabilityItem(resource_id=str(resource_id), is_available=resource_id not in blocked)
+            for resource_id in body.resource_ids
+        ],
+    )
 
 
 @reservations_router.get("", response_model=PersonalReservationsResponse)
