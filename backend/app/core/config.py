@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import AnyHttpUrl, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -13,6 +14,7 @@ class Settings(BaseSettings):
     reservation_max_duration_minutes: int = 120
     reservation_api_url: AnyHttpUrl = AnyHttpUrl("http://localhost:8002")
     reservation_timeout_seconds: float = Field(default=2.0, gt=0, le=30, allow_inf_nan=False)
+    catalog_availability_source: Literal["backend", "reservation_service"] = "backend"
     model_config = SettingsConfigDict(
         env_file=(".env", "backend/.env"), env_file_encoding="utf-8", extra="ignore"
     )

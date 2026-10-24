@@ -89,7 +89,12 @@ The [batch availability contract](../specs/scrum-72-batch-availability.md) defin
 the request and response. This read checks allocation claims, not resource
 existence or booking eligibility. Database unavailability returns retryable
 `503 AVAILABILITY_CHECK_UNAVAILABLE`; responses use `Cache-Control: no-store`.
-The backend catalog is not connected to this endpoint yet.
+Both backend catalog paths, `GET /api/v1/resources/availability` and
+`GET /api/v1/resources`, can use this endpoint with
+`CATALOG_AVAILABILITY_SOURCE=reservation_service`. The default is `backend`,
+preserving the current app's source of truth. Keep the switch at its default until
+booking writes and existing booking data are ready for a coordinated cutover.
+The selected service path reports failures without falling back to backend data.
 
 ## Repeatable verification
 

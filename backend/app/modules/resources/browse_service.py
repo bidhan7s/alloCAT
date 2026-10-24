@@ -4,6 +4,7 @@ List/detail expose uppercase inventory states, matching resource creation.
 The existing /availability endpoint keeps its lowercase response contract.
 """
 
+from collections.abc import Callable
 from datetime import datetime
 
 from fastapi import HTTPException
@@ -24,6 +25,7 @@ def list_resources(
     db: Session, *, category: str | None, min_capacity: int | None, features: str | None,
     equipment_type: str | None, start_time: datetime | None, end_time: datetime | None,
     available_only: bool | None, page: int, page_size: int,
+    get_unavailable: Callable[[list[int]], frozenset[int]] | None = None,
 ) -> ResourceListResponse:
     available_only = _normalize_time_range(
         start_time=start_time, end_time=end_time, available_only=available_only,
@@ -42,8 +44,16 @@ def list_resources(
         category=category, min_capacity=min_capacity, features=tuple(normalized_features),
         start_time=start_time, end_time=end_time, available_only=available_only,
     )
+    availability = None
+    if get_unavailable is not None and filters.has_time_range:
+        candidate_ids = browse_repository.resource_candidate_ids(
+            db, filters, equipment_type=equipment_type,
+        )
+        blocked = get_unavailable(candidate_ids) if candidate_ids else frozenset()
+        availability = {resource_id: resource_id not in blocked for resource_id in candidate_ids}
     rows, total = browse_repository.resource_page(
         db, filters, equipment_type=equipment_type, page=page, page_size=page_size,
+        availability=availability,
     )
     return ResourceListResponse(
         items=[ResourceListItem.model_validate(resource).model_copy(

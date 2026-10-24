@@ -1,22 +1,54 @@
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.db import get_db
-from app.modules.auth.dependencies import CurrentUser
+from app.modules.auth.dependencies import CurrentUser, bearer_scheme
+from app.modules.auth.errors import auth_error
+from app.modules.resources.availability_client import (
+    fetch_unavailable_resource_ids, get_reservation_client,
+)
 from app.modules.resources.catalog import (
     ResourceFilters,
     filter_resources,
     known_categories,
     known_features,
     load_catalog_resources,
+    matching_resources,
     unavailable_resource_ids,
 )
 
-router = APIRouter(prefix="/api/v1/resources", tags=["resources"])
+
+class NoStoreRoute(APIRoute):
+    """Keep existing error bodies while preventing cached availability responses."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+
+        async def no_store(request: Request) -> Response:
+            try:
+                response = await handler(request)
+            except HTTPException as exc:
+                exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
+                raise
+            except RequestValidationError as exc:
+                response = await request_validation_exception_handler(request, exc)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        return no_store
+
+
+router = APIRouter(prefix="/api/v1/resources", tags=["resources"], route_class=NoStoreRoute)
 
 MIN_RESERVATION_DURATION = timedelta(minutes=15)
 SLOT_MINUTES = 15
@@ -26,6 +58,8 @@ SLOT_MINUTES = 15
 def list_resource_availability(
     _user: CurrentUser,
     db: Annotated[Session, Depends(get_db)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    reservation_client: Annotated[httpx.Client, Depends(get_reservation_client)],
     category: Annotated[str | None, Query(min_length=1)] = None,
     min_capacity: Annotated[int | None, Query(alias="minCapacity", ge=1)] = None,
     features: Annotated[str | None, Query(min_length=1)] = None,
@@ -52,16 +86,28 @@ def list_resource_availability(
         end_time=end_time,
         available_only=normalized_available_only,
     )
-    unavailable_ids = (
-        unavailable_resource_ids(db, start_time=start_time, end_time=end_time)
-        if start_time is not None and end_time is not None
-        else frozenset()
-    )
+    candidates = matching_resources(filters, resources)
+    unavailable_ids = frozenset()
+    if filters.has_time_range and candidates:
+        if settings.catalog_availability_source == "reservation_service":
+            if credentials is None:
+                raise auth_error(401, "AUTHENTICATION_REQUIRED", "Please sign in to continue.")
+            blocked = fetch_unavailable_resource_ids(
+                [int(resource.id) for resource in candidates],
+                start_time=start_time, end_time=end_time, token=credentials.credentials,
+                client=reservation_client, settings=settings,
+            )
+            unavailable_ids = frozenset(str(resource_id) for resource_id in blocked)
+        else:
+            # Transitional source selection, never a fallback after an API failure.
+            unavailable_ids = unavailable_resource_ids(
+                db, start_time=start_time, end_time=end_time,
+            )
     items, pagination = filter_resources(
         filters,
         page=page,
         page_size=page_size,
-        resources=resources,
+        resources=candidates,
         unavailable_ids=unavailable_ids,
     )
 
