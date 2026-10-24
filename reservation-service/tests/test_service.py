@@ -941,6 +941,39 @@ class BookingServiceTests(unittest.TestCase):
         self.assertEqual(reservation.released_at, deadline)
         self.assertEqual(allocation.released_at, deadline)
 
+    def test_run_no_show_pass_releases_an_overdue_room_booking(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.worker import run_no_show_pass
+
+        changed = run_no_show_pass(
+            deadline,
+            lambda: Session(self.engine),
+        )
+
+        self.assertEqual(changed, 1)
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.status, "NO_SHOW")
+        self.assertEqual(reservation.no_show_at, deadline)
+        self.assertEqual(reservation.released_at, deadline)
+        self.assertEqual(allocation.released_at, deadline)
+
     def test_mark_no_show_failure_after_flush_rolls_back_both_records(self):
         result = self._book()
         reservation_id = int(result["id"])
