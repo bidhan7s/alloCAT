@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
 
+from app.core.db import SessionLocal
 from app.modules.reservations.no_show import mark_no_show
 from app.modules.reservations.overdue import find_overdue_checkins
 
@@ -60,3 +61,7 @@ def run_no_show_loop(
 
         elapsed_seconds = monotonic_clock() - pass_started_at
         wait(max(0.0, interval_seconds - elapsed_seconds))
+
+
+if __name__ == "__main__":
+    run_no_show_loop(SessionLocal)
