@@ -24,6 +24,14 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+  reservation-migrate:
+    build: ./reservation-service
+    environment:
+      DATABASE_URL: postgresql+psycopg://${RESERVATION_POSTGRES_USER:-allocat_reservation}:${RESERVATION_POSTGRES_PASSWORD:-reservation_dev_only}@reservation-db:5432/${RESERVATION_POSTGRES_DB:-allocat_reservations}
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    depends_on:
+      reservation-db:
+        condition: service_healthy
   backend:
     build: ./backend
     environment:
