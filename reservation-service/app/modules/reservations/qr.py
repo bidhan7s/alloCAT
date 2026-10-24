@@ -1,6 +1,10 @@
 """Generate simulated room QR payloads."""
 
+import re
+
 from app.modules.reservations.schemas import MAX_RESOURCE_ID
+
+_ROOM_QR_PAYLOAD = re.compile(r"room:([1-9][0-9]{0,18})", re.ASCII)
 
 
 def generate_room_qr_payload(room_id: int) -> str:
@@ -10,3 +14,20 @@ def generate_room_qr_payload(room_id: int) -> str:
     if not 0 < room_id <= MAX_RESOURCE_ID:
         raise ValueError("room_id must fit a positive PostgreSQL bigint")
     return f"room:{room_id}"
+
+
+def parse_room_qr_payload(payload: str) -> int:
+    """Return the room ID from a canonical, in-range room QR payload."""
+    if not isinstance(payload, str):
+        raise TypeError("payload must be a string")
+    if len(payload) > 24:
+        raise ValueError("payload is not a valid room QR code")
+
+    match = _ROOM_QR_PAYLOAD.fullmatch(payload)
+    if match is None:
+        raise ValueError("payload is not a valid room QR code")
+
+    room_id = int(match.group(1))
+    if room_id > MAX_RESOURCE_ID:
+        raise ValueError("room ID exceeds the PostgreSQL bigint limit")
+    return room_id
