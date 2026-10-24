@@ -62,7 +62,7 @@ python -m venv .venv
 This initializes an empty service database; it does not copy existing backend
 bookings or perform a production cutover. The backend remains on port `8000`,
 Waitlist normally uses `8001`, and this example uses `8002` for reservations.
-The Reservation service's `/docs` page exposes both reservation endpoints.
+The Reservation service's `/docs` page exposes its reservation endpoints.
 
 ## Endpoint behavior
 
@@ -70,6 +70,7 @@ The Reservation service's `/docs` page exposes both reservation endpoints.
 | --- | --- |
 | `POST /api/v1/reservations` with an active student/admin token | Existing booking rules, a `201` confirmation, and ownership from the verified account. |
 | `GET /api/v1/reservations` with an active student token | Only that student's history, newest start time first, with resource summaries. |
+| `POST /api/v1/reservations/availability` with an active student/admin token | Checks 1-500 resource IDs for an ordered, timezone-aware interval; returns one availability flag per unique ID and the interval in UTC. |
 | Missing, invalid, expired, or inactive-account token | `401` and `WWW-Authenticate: Bearer`. |
 | Administrator requests personal history | `403 STUDENT_ROLE_REQUIRED`. |
 | Confirmed missing resource during booking | `404 RESOURCE_NOT_FOUND`. |
@@ -83,6 +84,12 @@ are reported as `ACCOUNT_CHECK_UNAVAILABLE` and `RESOURCE_SERVICE_UNAVAILABLE`,
 respectively. Requests do not continue with an unverified account, and backend
 failures are not treated as missing resources. The client may retry; the service
 does not automatically replay booking requests.
+
+The [batch availability contract](../specs/scrum-72-batch-availability.md) defines
+the request and response. This read checks allocation claims, not resource
+existence or booking eligibility. Database unavailability returns retryable
+`503 AVAILABILITY_CHECK_UNAVAILABLE`; responses use `Cache-Control: no-store`.
+The backend catalog is not connected to this endpoint yet.
 
 ## Repeatable verification
 
