@@ -287,6 +287,57 @@ class BookingServiceTests(unittest.TestCase):
 
         self.assertIs(error.exception, failure)
 
+    def test_availability_endpoint_reads_committed_booking_and_cancellation(self):
+        from app.auth import get_backend_client
+        from app.core.config import get_settings
+        from app.core.db import get_db
+        from app.main import app
+
+        reservation = self._book()
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            self.assertEqual(request.url.path, "/api/v1/users/me")
+            self.assertEqual(request.headers["Authorization"], "Bearer existing-token")
+            return httpx.Response(200, json={"id": "7", "role": "student"})
+
+        def backend_client():
+            with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+                yield client
+
+        def database():
+            with Session(self.engine) as session:
+                yield session
+
+        previous = app.dependency_overrides.copy()
+        self.addCleanup(setattr, app, "dependency_overrides", previous)
+        app.dependency_overrides = {
+            get_db: database,
+            get_settings: lambda: self.settings,
+            get_backend_client: backend_client,
+        }
+        with TestClient(app) as client:
+            for cancelled in (False, True):
+                if cancelled:
+                    self._cancel(reservation["id"])
+                response = client.post(
+                    "/api/v1/reservations/availability",
+                    headers={"Authorization": "Bearer existing-token"},
+                    json={
+                        "resourceIds": [1, 2],
+                        "startTime": START.isoformat(), "endTime": END.isoformat(),
+                    },
+                )
+
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["items"], [
+                    {"resourceId": "1", "isAvailable": cancelled},
+                    {"resourceId": "2", "isAvailable": True},
+                ])
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(self._counts(), (1, 1))
+
     def _cancellation_snapshot(self, reservation_id):
         with self.engine.connect() as connection:
             reservation = connection.execute(text(
