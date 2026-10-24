@@ -31,3 +31,19 @@ def parse_room_qr_payload(payload: str) -> int:
     if room_id > MAX_RESOURCE_ID:
         raise ValueError("room ID exceeds the PostgreSQL bigint limit")
     return room_id
+
+
+def validate_room_qr_payload(payload: str, expected_resource_id: int) -> int:
+    """Return the parsed room ID if it matches the trusted expected resource."""
+    if (
+        isinstance(expected_resource_id, bool)
+        or not isinstance(expected_resource_id, int)
+    ):
+        raise TypeError("expected_resource_id must be an integer")
+    if not 0 < expected_resource_id <= MAX_RESOURCE_ID:
+        raise ValueError("expected_resource_id must fit a positive PostgreSQL bigint")
+
+    room_id = parse_room_qr_payload(payload)
+    if room_id != expected_resource_id:
+        raise ValueError("QR payload identifies a different room")
+    return room_id
