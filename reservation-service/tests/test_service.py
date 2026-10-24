@@ -974,6 +974,71 @@ class BookingServiceTests(unittest.TestCase):
         self.assertEqual(reservation.released_at, deadline)
         self.assertEqual(allocation.released_at, deadline)
 
+    def test_run_no_show_pass_continues_after_candidate_failure(self):
+        bookings = [
+            self._book(
+                start=START + timedelta(hours=offset),
+                end=START + timedelta(hours=offset + 1),
+            )
+            for offset in (0, 2, 4)
+        ]
+        reservation_ids = [int(booking["id"]) for booking in bookings]
+
+        with self.engine.connect() as connection:
+            deadlines = [
+                connection.scalar(text(
+                    "SELECT checkin_deadline FROM reservations WHERE id = :id"
+                ), {"id": reservation_id})
+                for reservation_id in reservation_ids
+            ]
+
+        from app import worker
+        from app.modules.reservations.no_show import mark_no_show as real_mark_no_show
+
+        def mark_middle_no_show(session, reservation_id, as_of):
+            if reservation_id == reservation_ids[1]:
+                raise RuntimeError("Simulated middle-candidate failure")
+            return real_mark_no_show(session, reservation_id, as_of)
+
+        with patch.object(worker, "mark_no_show", side_effect=mark_middle_no_show):
+            with self.assertLogs("app.worker", level="ERROR") as logs:
+                changed = worker.run_no_show_pass(
+                    deadlines[-1],
+                    lambda: Session(self.engine),
+                )
+
+        self.assertEqual(changed, 2)
+        self.assertTrue(any(
+            str(reservation_ids[1]) in message for message in logs.output
+        ))
+
+        with self.engine.connect() as connection:
+            reservations = connection.execute(text(
+                "SELECT id, status, no_show_at, released_at "
+                "FROM reservations ORDER BY id"
+            )).all()
+            allocations = connection.execute(text(
+                "SELECT reservation_id, released_at "
+                "FROM resource_allocations ORDER BY reservation_id"
+            )).all()
+
+        self.assertEqual(
+            reservations,
+            [
+                (reservation_ids[0], "NO_SHOW", deadlines[-1], deadlines[-1]),
+                (reservation_ids[1], "CONFIRMED", None, None),
+                (reservation_ids[2], "NO_SHOW", deadlines[2], deadlines[2]),
+            ],
+        )
+        self.assertEqual(
+            allocations,
+            [
+                (reservation_ids[0], deadlines[-1]),
+                (reservation_ids[1], None),
+                (reservation_ids[2], deadlines[2]),
+            ],
+        )
+
     def test_mark_no_show_failure_after_flush_rolls_back_both_records(self):
         result = self._book()
         reservation_id = int(result["id"])
