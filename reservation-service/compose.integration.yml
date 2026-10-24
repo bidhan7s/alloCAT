@@ -126,6 +126,7 @@ services:
       reservation: {condition: service_healthy}
       reservation-unavailable: {condition: service_healthy}
       backend-unavailable: {condition: service_healthy}
+      reservation-worker: {condition: service_started}
 
 networks:
   default:
