@@ -124,11 +124,14 @@ docker compose -p allocat-reservation-integration -f reservation-service/compose
 
 This starts the existing backend and actual Reservation service, each with a
 separate temporary PostgreSQL database. It applies both migration histories,
-seeds fictional backend accounts, and generates a backend-only JWT secret.
-`integration/test_backend_integration.py` exercises real login, account checks,
-resource APIs, booking, and history with no HTTP mocks or endpoint overrides.
+seeds fictional backend accounts, and uses a shared test-only JWT key for the two
+backend instances. Reservation instances receive no signing key. The tests in
+`integration/` exercise real login, account checks, resource APIs, booking,
+history, and catalog availability with no HTTP mocks or endpoint overrides.
+Only this isolated stack enables `CATALOG_AVAILABILITY_SOURCE=reservation_service`;
+the normal application keeps its existing default.
 
-The five live checks cover:
+The live checks cover:
 
 - Student/admin booking, student history privacy, conflicts, adjacent intervals,
   saved room/equipment deadlines, and storage ownership.
@@ -138,6 +141,11 @@ The five live checks cover:
 - Real connection failure through an additional Reservation instance configured
   with an unreachable backend; both endpoints return retryable `503` responses
   without saving bookings.
+- Both catalog paths reflecting bookings, cancellation, adjacent slots, combined
+  filters, equipment types, sorting, counts, and pagination across 503 resources.
+- Direct batch availability authentication, response fields, and invalid input.
+- A second backend with an unreachable Reservation API returning `503`, while
+  no-time browsing and searches without matching candidates continue to work.
 
 The live checks change fixtures through SQL only in their isolated test databases
 to simulate account/catalog administration and inspect stored results. Application
@@ -162,6 +170,10 @@ On October 20, 2026, both documented commands completed with exit code `0`:
 | --- | --- |
 | Unit, API, migration, and PostgreSQL tests | 91 passed; no skips. |
 | Actual backend and Reservation-service integration | 5 passed; no skips. |
+
+On October 23, 2026, the expanded SCRUM-72 live integration suite passed all
+12 checks with no skips and exit code `0`, including both catalog paths,
+cancellation, multi-batch pagination, and real dependency connection failures.
 
 The live run used the repository's actual backend and production Reservation
 Dockerfiles, real backend-issued tokens, and separate PostgreSQL 16 databases.

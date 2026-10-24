@@ -14,7 +14,9 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 
-class LiveBackendIntegrationTests(unittest.TestCase):
+class LiveServiceTestCase(unittest.TestCase):
+    """Shared real-service connections and fictional fixture account helpers."""
+
     @classmethod
     def setUpClass(cls):
         keys = (
@@ -60,12 +62,13 @@ class LiveBackendIntegrationTests(unittest.TestCase):
                 raise AssertionError(f"Fixture identity failed: HTTP {identity.status_code}")
             cls.accounts[name] = {"headers": headers, "id": identity.json()["id"]}
 
-    def create_resource(self, kind="ROOM"):
+    def create_resource(self, kind="ROOM", **changes):
         body = {
             "name": f"SCRUM-71 {kind} {uuid4().hex[:12]}",
             "kind": kind, "category": "scrum71-test", "location": "Integration lab",
         }
         body.update({"capacity": 4} if kind == "ROOM" else {"equipmentType": "camera"})
+        body.update(changes)
         response = self.backend.post(
             "/api/v1/resources", headers=self.accounts["admin"]["headers"], json=body,
         )
@@ -90,6 +93,8 @@ class LiveBackendIntegrationTests(unittest.TestCase):
             "/api/v1/reservations", headers=self.accounts[account]["headers"],
         )
 
+
+class LiveBackendIntegrationTests(LiveServiceTestCase):
     def test_real_login_booking_history_and_storage_boundaries(self):
         room = self.create_resource()
         equipment = self.create_resource("EQUIPMENT")
