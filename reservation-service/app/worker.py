@@ -1,8 +1,9 @@
-"""One-pass background processing for overdue reservations."""
+"""Background processing for overdue reservations."""
 
 from collections.abc import Callable
-from datetime import datetime
 import logging
+import time
+from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
 
@@ -11,6 +12,10 @@ from app.modules.reservations.overdue import find_overdue_checkins
 
 SessionFactory = Callable[[], Session]
 logger = logging.getLogger(__name__)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
 
 
 def run_no_show_pass(as_of: datetime, session_factory: SessionFactory) -> int:
@@ -33,3 +38,25 @@ def run_no_show_pass(as_of: datetime, session_factory: SessionFactory) -> int:
             )
 
     return changed
+
+
+def run_no_show_loop(
+    session_factory: SessionFactory,
+    *,
+    clock: Callable[[], datetime] = _utc_now,
+    monotonic_clock: Callable[[], float] = time.monotonic,
+    wait: Callable[[float], None] = time.sleep,
+    interval_seconds: float = 30.0,
+) -> None:
+    """Run no-show passes immediately and repeatedly without overlapping them."""
+    while True:
+        pass_started_at = monotonic_clock()
+        try:
+            run_no_show_pass(clock(), session_factory)
+        except Exception:
+            logger.exception(
+                "No-show pass failed; retrying on the next poll"
+            )
+
+        elapsed_seconds = monotonic_clock() - pass_started_at
+        wait(max(0.0, interval_seconds - elapsed_seconds))
