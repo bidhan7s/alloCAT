@@ -1,9 +1,13 @@
 """Room QR payload generation tests."""
 
+import xml.etree.ElementTree as ET
 import unittest
+from unittest.mock import patch
 
+import app.modules.reservations.qr as qr_module
 from app.modules.reservations.qr import (
     generate_room_qr_payload,
+    generate_room_qr_svg,
     parse_room_qr_payload,
     validate_room_qr_payload,
 )
@@ -107,3 +111,66 @@ class RoomQrPayloadTests(unittest.TestCase):
             with self.subTest(expected_resource_id=expected_resource_id):
                 with self.assertRaises(ValueError):
                     validate_room_qr_payload("room:12", expected_resource_id)
+
+    def test_generates_well_formed_square_svg_for_valid_ids(self):
+        for room_id in (1, 12, MAX_RESOURCE_ID):
+            with self.subTest(room_id=room_id):
+                svg = generate_room_qr_svg(room_id)
+                root = ET.fromstring(svg)
+                self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+
+                width = int(root.attrib["width"])
+                height = int(root.attrib["height"])
+                self.assertGreaterEqual(width, 160)
+                self.assertEqual(width, height)
+
+                paths = root.findall(".//{http://www.w3.org/2000/svg}path")
+                self.assertTrue(any(path.get("fill") == "#fff" for path in paths))
+                qr_path = next(
+                    path for path in paths if path.get("class") == "qrline"
+                )
+                self.assertEqual(qr_path.get("stroke"), "#000")
+                self.assertTrue(qr_path.get("d", "").startswith("M4 4.5"))
+
+    def test_configures_standard_qr_payload_and_svg_options(self):
+        def write_test_svg(_qr_code, output, **_options):
+            output.write(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
+
+        with (
+            patch.object(
+                qr_module.segno,
+                "make_qr",
+                wraps=qr_module.segno.make_qr,
+            ) as make_qr,
+            patch.object(
+                qr_module.segno.QRCode,
+                "save",
+                autospec=True,
+                side_effect=write_test_svg,
+            ) as save,
+        ):
+            svg = generate_room_qr_svg(12)
+
+        self.assertEqual(svg, "<svg xmlns='http://www.w3.org/2000/svg'/>")
+        make_qr.assert_called_once_with("room:12")
+        save.assert_called_once()
+        options = save.call_args.kwargs
+        self.assertEqual(options["kind"], "svg")
+        self.assertEqual(options["border"], 4)
+        self.assertIsInstance(options["scale"], int)
+        self.assertEqual(options["dark"], "black")
+        self.assertEqual(options["light"], "white")
+        qr_code = save.call_args.args[0]
+        symbol_width, _ = qr_code.symbol_size(scale=1, border=4)
+        self.assertGreaterEqual(options["scale"] * symbol_width, 160)
+
+    def test_rejects_invalid_ids_with_their_specific_errors(self):
+        for room_id in (True, False, "12", 12.0, None):
+            with self.subTest(room_id=room_id):
+                with self.assertRaises(TypeError):
+                    generate_room_qr_svg(room_id)
+
+        for room_id in (0, -1, MAX_RESOURCE_ID + 1):
+            with self.subTest(room_id=room_id):
+                with self.assertRaises(ValueError):
+                    generate_room_qr_svg(room_id)
