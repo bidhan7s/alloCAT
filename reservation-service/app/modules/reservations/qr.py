@@ -1,6 +1,9 @@
 """Generate simulated room QR payloads."""
 
 import re
+from io import BytesIO
+
+import segno
 
 from app.modules.reservations.schemas import MAX_RESOURCE_ID
 
@@ -14,6 +17,25 @@ def generate_room_qr_payload(room_id: int) -> str:
     if not 0 < room_id <= MAX_RESOURCE_ID:
         raise ValueError("room_id must fit a positive PostgreSQL bigint")
     return f"room:{room_id}"
+
+
+def generate_room_qr_svg(room_id: int) -> str:
+    """Generate a standard black-on-white room QR code as an SVG string."""
+    payload = generate_room_qr_payload(room_id)
+    qr_code = segno.make_qr(payload)
+    width, _ = qr_code.symbol_size(scale=1, border=4)
+    scale = (160 + width - 1) // width
+
+    output = BytesIO()
+    qr_code.save(
+        output,
+        kind="svg",
+        scale=scale,
+        border=4,
+        dark="black",
+        light="white",
+    )
+    return output.getvalue().decode("utf-8")
 
 
 def parse_room_qr_payload(payload: str) -> int:
