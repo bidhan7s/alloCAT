@@ -11,8 +11,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.models import Reservation, ResourceAllocation
+from app.models import CheckIn, Reservation, ResourceAllocation
 from app.modules.reservations.errors import reservation_error
+from app.modules.reservations.qr import parse_room_qr_payload
 from app.modules.reservations.schemas import (
     PersonalReservation,
     PersonalReservationsResponse,
@@ -20,6 +21,7 @@ from app.modules.reservations.schemas import (
     ReservationResourceSummary,
     reservation_json,
 )
+from app.resources import resource_service_unavailable
 
 MIN_DURATION_MINUTES = 15
 CHECKIN_GRACE_MINUTES = 15
@@ -143,6 +145,134 @@ class BookingResource:
     id: int
     status: str
     kind: Literal["ROOM", "EQUIPMENT"]
+
+
+def check_in_reservation(
+    db: Session,
+    user_id: int,
+    reservation_id: int,
+    qr_payload: str,
+    *,
+    get_resource: Callable[[int], BookingResource | None],
+) -> dict[str, str]:
+    """Record first room check-in or acknowledge an owner's stored success.
+
+    The caller supplies verified identity and a lazy resource lookup. Serialize
+    with no-show processing on the reservation before locking its allocation.
+    """
+    try:
+        reservation = db.scalar(
+            select(Reservation)
+            .where(
+                Reservation.id == reservation_id,
+                Reservation.user_id == user_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if reservation is None:
+            raise reservation_error(
+                404, "RESERVATION_NOT_FOUND", "That reservation could not be found."
+            )
+
+        try:
+            room_id = parse_room_qr_payload(qr_payload)
+        except (TypeError, ValueError) as exc:
+            raise reservation_error(
+                422, "INVALID_ROOM_QR", "Scan a valid room QR code."
+            ) from exc
+        if room_id != reservation.resource_id:
+            raise reservation_error(
+                409, "ROOM_QR_MISMATCH", "This QR code identifies a different room."
+            )
+
+        check_in = db.scalar(
+            select(CheckIn)
+            .where(CheckIn.reservation_id == reservation.id)
+            .execution_options(populate_existing=True)
+        )
+        if check_in is not None:
+            if reservation.status not in ("ACTIVE", "COMPLETED", "EXPIRED"):
+                raise reservation_error(
+                    500, "INTERNAL_ERROR", "Something went wrong. Please try again."
+                )
+            checked_in_at = check_in.checked_in_at
+        else:
+            if reservation.status != "CONFIRMED":
+                raise reservation_error(
+                    409, "RESERVATION_NOT_CHECKIN_ELIGIBLE",
+                    "This reservation is not eligible for check-in.",
+                )
+            resource = get_resource(reservation.resource_id)
+            if resource is None:
+                raise reservation_error(
+                    404, "RESOURCE_NOT_FOUND", "That resource does not exist."
+                )
+            if (
+                resource.id != reservation.resource_id
+                or resource.kind not in ("ROOM", "EQUIPMENT")
+                or resource.status not in ("ACTIVE", "DISABLED", "MAINTENANCE", "RETIRED")
+            ):
+                raise resource_service_unavailable()
+            if resource.kind != "ROOM":
+                raise reservation_error(
+                    409, "RESOURCE_NOT_ROOM",
+                    "Only room reservations support QR check-in.",
+                )
+            if reservation.checkin_deadline is None:
+                raise reservation_error(
+                    500, "INTERNAL_ERROR", "Something went wrong. Please try again."
+                )
+
+            allocation = db.scalar(
+                select(ResourceAllocation)
+                .where(ResourceAllocation.reservation_id == reservation.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if allocation is None or allocation.released_at is not None:
+                raise reservation_error(
+                    500, "INTERNAL_ERROR", "Something went wrong. Please try again."
+                )
+
+            if resource.status == "DISABLED":
+                raise reservation_error(
+                    409, "ROOM_DISABLED",
+                    "This room is disabled and cannot be checked in to.",
+                )
+            if resource.status != "ACTIVE":
+                raise reservation_error(
+                    409, "ROOM_UNAVAILABLE", "This room is not available for check-in."
+                )
+
+            checked_in_at = datetime.now(UTC)
+            if checked_in_at < reservation.start_time:
+                raise reservation_error(
+                    409, "CHECKIN_NOT_STARTED", "The check-in window has not started."
+                )
+            if checked_in_at >= reservation.checkin_deadline:
+                raise reservation_error(
+                    409, "CHECKIN_WINDOW_CLOSED", "The check-in window has closed."
+                )
+
+            db.add(CheckIn(
+                reservation_id=reservation.id,
+                checked_in_at=checked_in_at,
+                method="QR",
+            ))
+            reservation.status = "ACTIVE"
+
+        result = {
+            "id": str(reservation.id),
+            "status": reservation.status,
+            "checkedInAt": checked_in_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+        }
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return result
 
 
 def create_reservation(
