@@ -48,6 +48,32 @@ def get_booking_context(
 
 
 @dataclass(frozen=True)
+class CheckInContext:
+    """Verified student/admin identity and a lazy resource metadata lookup."""
+
+    user_id: int
+    get_resource: Callable[[int], BookingResource | None]
+
+
+def get_checkin_context(
+    account: Annotated[CurrentAccount, Depends(get_current_account)],
+    token: Annotated[str, Depends(get_bearer_token)],
+    client: Annotated[httpx.Client, Depends(get_backend_client)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> CheckInContext:
+    """Defer resource verification until a first scan needs current metadata."""
+    def get_resource(resource_id: int) -> BookingResource | None:
+        resource = fetch_booking_resource(resource_id, token, client, settings)
+        if resource is None:
+            return None
+        return BookingResource(
+            id=int(resource.id), status=resource.status, kind=resource.kind,
+        )
+
+    return CheckInContext(user_id=int(account.id), get_resource=get_resource)
+
+
+@dataclass(frozen=True)
 class PersonalReservationsContext:
     """Verified active student identity and a resource summary lookup.
 
