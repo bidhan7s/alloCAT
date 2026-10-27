@@ -1153,6 +1153,130 @@ class BookingServiceTests(unittest.TestCase):
 
                 self.lookup.assert_not_called()
 
+    def _successful_room_checkin(self, *, status="ACTIVE"):
+        booking = self._book()
+        original_time = START + timedelta(minutes=1, microseconds=123456)
+        self.service.datetime.now.return_value = original_time
+        with Session(self.engine) as session:
+            self.service.check_in_reservation(
+                session, 7, int(booking["id"]), "room:1", get_resource=self.lookup,
+            )
+        if status != "ACTIVE":
+            # Terminal states retain check-in history and release capacity in
+            # the same transaction, satisfying deferred allocation constraints.
+            with self.engine.begin() as connection:
+                connection.execute(text(
+                    "UPDATE reservations SET status = :status, "
+                    "completed_at = :completed_at, released_at = :released_at "
+                    "WHERE id = :id"
+                ), {
+                    "id": int(booking["id"]), "status": status,
+                    "completed_at": END if status == "COMPLETED" else None,
+                    "released_at": END,
+                })
+                connection.execute(text(
+                    "UPDATE resource_allocations SET released_at = :released_at "
+                    "WHERE reservation_id = :id"
+                ), {"released_at": END, "id": int(booking["id"])})
+        return booking, original_time
+
+    def _assert_checkin_repeat(
+        self, booking, original_time, moment, *, status="ACTIVE", user_id=7,
+        payload="room:1", error=None,
+    ):
+        from app.resources import resource_service_unavailable
+
+        before = self._checkin_rejection_snapshot()
+        self.assertEqual(len(before[2]), 1)
+        self.assertEqual(before[2][0]["checked_in_at"], original_time)
+        self.lookup.reset_mock()
+        self.lookup.side_effect = resource_service_unavailable()
+        self.service.datetime.now.return_value = moment
+        statements = []
+
+        def record_statement(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        event.listen(self.engine, "before_cursor_execute", record_statement)
+        try:
+            if error is not None:
+                self._assert_checkin_rejected(
+                    booking["id"], error[0], error[1], user_id=user_id, payload=payload,
+                )
+            else:
+                with Session(self.engine) as session:
+                    response = self.service.check_in_reservation(
+                        session, user_id, int(booking["id"]), payload,
+                        get_resource=self.lookup,
+                    )
+                    self.assertFalse(session.in_transaction())
+                self.assertEqual(response, {
+                    "id": booking["id"], "status": status,
+                    "checkedInAt": original_time.isoformat().replace("+00:00", "Z"),
+                })
+        finally:
+            event.remove(self.engine, "before_cursor_execute", record_statement)
+
+        self.lookup.assert_not_called()
+        self.assertTrue(statements)
+        # Restrict every executed statement to reads, catching writes even if
+        # they set existing values or are rolled back and evade row snapshots.
+        self.assertTrue(
+            all(statement.lstrip().upper().startswith("SELECT") for statement in statements),
+            statements,
+        )
+        self.assertEqual(self._checkin_rejection_snapshot(), before)
+
+    def test_checkin_repeat_active_before_deadline_preserves_success(self):
+        booking, original_time = self._successful_room_checkin()
+        self._assert_checkin_repeat(
+            booking, original_time, START + timedelta(minutes=14),
+        )
+
+    def test_checkin_repeat_active_at_and_after_deadline_preserves_success(self):
+        booking, original_time = self._successful_room_checkin()
+        for moment in (
+            START + timedelta(minutes=15),
+            START + timedelta(minutes=15, microseconds=1),
+        ):
+            with self.subTest(moment=moment):
+                self._assert_checkin_repeat(booking, original_time, moment)
+
+    def test_checkin_repeat_completed_returns_current_status_without_writes(self):
+        booking, original_time = self._successful_room_checkin(status="COMPLETED")
+        self._assert_checkin_repeat(
+            booking, original_time, END + timedelta(minutes=1), status="COMPLETED",
+        )
+
+    def test_checkin_repeat_expired_returns_current_status_without_writes(self):
+        booking, original_time = self._successful_room_checkin(status="EXPIRED")
+        self._assert_checkin_repeat(
+            booking, original_time, END + timedelta(minutes=1), status="EXPIRED",
+        )
+
+    def test_checkin_repeat_rejects_other_owner_without_writes(self):
+        booking, original_time = self._successful_room_checkin()
+        self._assert_checkin_repeat(
+            booking, original_time, END, user_id=8,
+            error=(404, "RESERVATION_NOT_FOUND"),
+        )
+
+    def test_checkin_repeat_rejects_malformed_qr_without_writes(self):
+        booking, original_time = self._successful_room_checkin()
+        for payload in ("", "room:01", "room:9223372036854775808"):
+            with self.subTest(payload=payload):
+                self._assert_checkin_repeat(
+                    booking, original_time, END, payload=payload,
+                    error=(422, "INVALID_ROOM_QR"),
+                )
+
+    def test_checkin_repeat_rejects_wrong_room_without_writes(self):
+        booking, original_time = self._successful_room_checkin()
+        self._assert_checkin_repeat(
+            booking, original_time, END, payload="room:2",
+            error=(409, "ROOM_QR_MISMATCH"),
+        )
+
     def test_mark_no_show_releases_an_overdue_room_booking(self):
         result = self._book()
         reservation_id = int(result["id"])
