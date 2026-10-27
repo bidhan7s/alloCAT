@@ -107,9 +107,11 @@ Content-Type: application/json
 The route is `/api/v1/reservations/{reservationId}/check-in`. Require a positive
 path ID within PostgreSQL bigint range (1–9223372036854775807). Require a string
 `qrPayload` of at most 24 characters and reject unknown body fields. Reuse
-`validate_room_qr_payload(payload, reservation.resource_id)`: canonical
-`room:<positive bigint>`, with no leading zeros, whitespace, sign, or suffix.
-The expected room comes from the reservation. No client user ID, timestamp,
+`parse_room_qr_payload(payload)` to validate canonical `room:<positive bigint>`
+text with no leading zeros, whitespace, sign, or suffix, then explicitly compare
+the parsed ID with `reservation.resource_id`. Parsing failures are malformed QR
+errors; a valid but different ID is a wrong-room error, without matching exception
+messages. The expected room comes from the reservation. No client user ID, timestamp,
 status, or repeat flag is accepted. Simulated QR codes identify rooms; they are
 not signed credentials.
 

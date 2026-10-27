@@ -1001,6 +1001,31 @@ class BookingServiceTests(unittest.TestCase):
             error_code="CHECKIN_WINDOW_CLOSED",
         )
 
+    def test_first_checkin_resource_callback_crossing_deadline_leaves_rows_unchanged(self):
+        booking = self._book()
+        before = self._checkin_rejection_snapshot()
+        deadline = before[0][0]["checkin_deadline"]
+        self.service.datetime.now.return_value = deadline - timedelta(microseconds=1)
+        self.service.datetime.now.reset_mock()
+        self.lookup.reset_mock()
+        resource = self.lookup.return_value
+
+        def delayed_resource(resource_id):
+            self.assertEqual(resource_id, 1)
+            self.service.datetime.now.assert_not_called()
+            self.service.datetime.now.return_value = deadline
+            return resource
+
+        self.lookup.side_effect = delayed_resource
+
+        self._assert_checkin_rejected(
+            booking["id"], 409, "CHECKIN_WINDOW_CLOSED",
+        )
+
+        self.lookup.assert_called_once_with(1)
+        self.service.datetime.now.assert_called_once_with(UTC)
+        self.assertEqual(self._checkin_rejection_snapshot(), before)
+
     def _checkin_rejection_snapshot(self):
         with self.engine.connect() as connection:
             return tuple(
