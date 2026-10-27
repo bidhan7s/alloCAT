@@ -203,22 +203,6 @@ def check_in_reservation(
                     409, "RESERVATION_NOT_CHECKIN_ELIGIBLE",
                     "This reservation is not eligible for check-in.",
                 )
-            if reservation.checkin_deadline is None:
-                raise reservation_error(
-                    500, "INTERNAL_ERROR", "Something went wrong. Please try again."
-                )
-
-            allocation = db.scalar(
-                select(ResourceAllocation)
-                .where(ResourceAllocation.reservation_id == reservation.id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-            if allocation is None or allocation.released_at is not None:
-                raise reservation_error(
-                    500, "INTERNAL_ERROR", "Something went wrong. Please try again."
-                )
-
             resource = get_resource(reservation.resource_id)
             if resource is None:
                 raise reservation_error(
@@ -235,6 +219,22 @@ def check_in_reservation(
                     409, "RESOURCE_NOT_ROOM",
                     "Only room reservations support QR check-in.",
                 )
+            if reservation.checkin_deadline is None:
+                raise reservation_error(
+                    500, "INTERNAL_ERROR", "Something went wrong. Please try again."
+                )
+
+            allocation = db.scalar(
+                select(ResourceAllocation)
+                .where(ResourceAllocation.reservation_id == reservation.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if allocation is None or allocation.released_at is not None:
+                raise reservation_error(
+                    500, "INTERNAL_ERROR", "Something went wrong. Please try again."
+                )
+
             if resource.status == "DISABLED":
                 raise reservation_error(
                     409, "ROOM_DISABLED",
