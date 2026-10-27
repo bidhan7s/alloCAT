@@ -912,6 +912,95 @@ class BookingServiceTests(unittest.TestCase):
         )
         self.lookup.assert_called_once_with(1)
 
+    def _assert_first_checkin_boundary(self, moment, *, deadline=None, error_code=None):
+        result = self._book()
+        reservation_id = int(result["id"])
+        if deadline is not None:
+            # A nondefault stored deadline catches accidental recomputation.
+            with self.engine.begin() as connection:
+                connection.execute(text(
+                    "UPDATE reservations SET checkin_deadline = :deadline WHERE id = :id"
+                ), {"deadline": deadline, "id": reservation_id})
+
+        def snapshot():
+            with self.engine.connect() as connection:
+                return tuple(
+                    connection.execute(text(
+                        f"SELECT * FROM {table} ORDER BY id"
+                    )).mappings().all()
+                    for table in ("reservations", "resource_allocations", "check_ins")
+                )
+
+        before = snapshot()
+        self.lookup.reset_mock()
+        self.service.datetime.now.return_value = moment
+
+        with Session(self.engine) as session:
+            if error_code is not None:
+                with self.assertRaises(HTTPException) as caught:
+                    self.service.check_in_reservation(
+                        session, 7, reservation_id, "room:1", get_resource=self.lookup,
+                    )
+                self.assertEqual(caught.exception.status_code, 409)
+                self.assertEqual(caught.exception.detail["code"], error_code)
+            else:
+                response = self.service.check_in_reservation(
+                    session, 7, reservation_id, "room:1", get_resource=self.lookup,
+                )
+                self.assertEqual(response, {
+                    "id": str(reservation_id),
+                    "status": "ACTIVE",
+                    "checkedInAt": moment.isoformat().replace("+00:00", "Z"),
+                })
+            self.assertFalse(session.in_transaction())
+
+        self.lookup.assert_called_once_with(1)
+        after = snapshot()
+        if error_code is not None:
+            self.assertEqual(after, before)
+            return
+
+        self.assertEqual(len(after[0]), 1)
+        self.assertEqual(after[0][0]["status"], "ACTIVE")
+        self.assertEqual(
+            after[0][0]["checkin_deadline"], before[0][0]["checkin_deadline"],
+        )
+        self.assertIsNone(after[0][0]["released_at"])
+        self.assertEqual(len(after[1]), 1)
+        self.assertEqual(after[1], before[1])
+        self.assertIsNone(after[1][0]["released_at"])
+        self.assertEqual(len(after[2]), 1)
+        self.assertEqual(after[2][0]["reservation_id"], reservation_id)
+        self.assertEqual(after[2][0]["checked_in_at"], moment)
+        self.assertEqual(after[2][0]["method"], "QR")
+
+    def test_first_checkin_accepts_exact_start(self):
+        self._assert_first_checkin_boundary(START)
+
+    def test_first_checkin_accepts_just_before_stored_deadline(self):
+        deadline = START + timedelta(minutes=10)
+        self._assert_first_checkin_boundary(
+            deadline - timedelta(microseconds=1), deadline=deadline,
+        )
+
+    def test_first_checkin_rejects_just_before_start_without_changes(self):
+        self._assert_first_checkin_boundary(
+            START - timedelta(microseconds=1), error_code="CHECKIN_NOT_STARTED",
+        )
+
+    def test_first_checkin_rejects_exact_stored_deadline_without_changes(self):
+        deadline = START + timedelta(minutes=10)
+        self._assert_first_checkin_boundary(
+            deadline, deadline=deadline, error_code="CHECKIN_WINDOW_CLOSED",
+        )
+
+    def test_first_checkin_rejects_after_stored_deadline_without_changes(self):
+        deadline = START + timedelta(minutes=10)
+        self._assert_first_checkin_boundary(
+            deadline + timedelta(microseconds=1), deadline=deadline,
+            error_code="CHECKIN_WINDOW_CLOSED",
+        )
+
     def test_mark_no_show_releases_an_overdue_room_booking(self):
         result = self._book()
         reservation_id = int(result["id"])
