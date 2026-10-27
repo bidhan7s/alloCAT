@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { useAuth } from "../auth/context";
@@ -21,6 +21,11 @@ export function ReservationCard({ reservation }: { reservation: PersonalReservat
   const client = useQueryClient();
   const [now, setNow] = useState(Date.now);
   const submitting = useRef(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const keepButton = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const dialogId = useId();
   const cancellation = useMutation({
     mutationFn: () => cancelReservation(request, reservation.id),
     onMutate: () => client.cancelQueries({ queryKey: ["personal-reservations", user?.id] }),
@@ -41,8 +46,32 @@ export function ReservationCard({ reservation }: { reservation: PersonalReservat
     return () => window.clearTimeout(timer);
   }, [reservation.startTime, reservation.status, now]);
 
+  useEffect(() => {
+    if (!canCancelReservation(reservation, now) && !submitting.current && dialog.current?.open) {
+      dialog.current.close();
+    }
+  }, [reservation, now]);
+
+  function openCancellationDialog() {
+    const currentTime = Date.now();
+    setNow(currentTime);
+    if (submitting.current || !canCancelReservation(reservation, currentTime) || dialog.current?.open) return;
+    dialog.current?.showModal();
+    keepButton.current?.focus();
+  }
+
+  function restoreFocus() {
+    if (cancelButton.current && !cancelButton.current.disabled) cancelButton.current.focus();
+    else heading.current?.focus();
+  }
+
   async function handleCancel() {
-    if (submitting.current || !canCancelReservation(reservation, Date.now())) return;
+    if (submitting.current || !dialog.current?.open) return;
+    if (!canCancelReservation(reservation, Date.now())) {
+      setNow(Date.now());
+      dialog.current.close();
+      return;
+    }
     submitting.current = true;
     try {
       await cancellation.mutateAsync();
@@ -51,6 +80,7 @@ export function ReservationCard({ reservation }: { reservation: PersonalReservat
     } finally {
       submitting.current = false;
       setNow(Date.now());
+      if (dialog.current?.open) dialog.current.close();
     }
   }
 
@@ -63,7 +93,7 @@ export function ReservationCard({ reservation }: { reservation: PersonalReservat
   return (
     <article className="min-w-0 break-words rounded-lg border border-on-surface/20 bg-surface p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <h2 className="min-w-0 text-lg font-semibold text-primary">
+        <h2 ref={heading} tabIndex={-1} className="min-w-0 text-lg font-semibold text-primary">
           {resource?.name ?? `Resource ${reservation.resourceId}`}
         </h2>
         <span className={`status-chip ${status.className}`}>{status.label}</span>
@@ -85,15 +115,51 @@ export function ReservationCard({ reservation }: { reservation: PersonalReservat
       </dl>
       {canCancelReservation(reservation, now) && (
         <button
+          ref={cancelButton}
           type="button"
           className="mt-4 inline-flex min-h-11 max-w-full items-center justify-center rounded-md border border-error bg-surface px-5 py-2.5 font-semibold text-error transition duration-150 ease-out hover:bg-error hover:text-on-error active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-60"
           disabled={cancellation.isPending}
           aria-label={`Cancel reservation for ${resource?.name ?? `Resource ${reservation.resourceId}`}`}
-          onClick={() => void handleCancel()}
+          onClick={openCancellationDialog}
         >
           {cancellation.isPending ? "Cancelling..." : "Cancel reservation"}
         </button>
       )}
+      <dialog
+        ref={dialog}
+        aria-labelledby={`${dialogId}-title`}
+        aria-describedby={`${dialogId}-description`}
+        onCancel={(event) => {
+          if (submitting.current) event.preventDefault();
+        }}
+        onClose={restoreFocus}
+        className="m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg overflow-y-auto break-words rounded-lg border border-on-surface/20 bg-surface p-6 text-on-surface shadow-sm backdrop:bg-primary/40"
+      >
+        <h2 id={`${dialogId}-title`}>Cancel this reservation?</h2>
+        <p id={`${dialogId}-description`} className="mt-2">
+          Cancelling your reservation for {resource?.name ?? `Resource ${reservation.resourceId}`} will release the reserved time so someone else can reserve it.
+        </p>
+        <p className="mt-4 text-sm">{formatTimeRange(reservation.startTime, reservation.endTime)}</p>
+        <div className="mt-6 flex flex-wrap justify-end gap-3">
+          <button
+            ref={keepButton}
+            type="button"
+            className="button secondary-button"
+            disabled={cancellation.isPending}
+            onClick={() => dialog.current?.close()}
+          >
+            Keep reservation
+          </button>
+          <button
+            type="button"
+            className="button bg-error text-on-error hover:bg-primary"
+            disabled={cancellation.isPending || !canCancelReservation(reservation, now)}
+            onClick={() => void handleCancel()}
+          >
+            {cancellation.isPending ? "Cancelling..." : "Cancel reservation"}
+          </button>
+        </div>
+      </dialog>
       {cancellation.isError && (
         <p role="alert" className="mt-4 rounded-md border border-error bg-error-container p-4 text-primary">
           Cancellation failed. {cancellation.error.message}
