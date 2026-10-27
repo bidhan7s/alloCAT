@@ -4,7 +4,7 @@ import httpx
 from fastapi import Depends, HTTPException, Request
 from fastapi import APIRouter
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.config import Settings, get_settings
 
@@ -20,8 +20,15 @@ router = APIRouter(prefix="/api/v1/waitlist", tags=["waitlist"])
 class CurrentStudent(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
 
-    id: str = Field(min_length=1)
+    id: str = Field(pattern=r"^[1-9][0-9]*$", max_length=19)
     role: str = Field(min_length=1)
+
+    @field_validator("id")
+    @classmethod
+    def validate_id(cls, value: str) -> str:
+        if int(value) > 9223372036854775807:
+            raise ValueError("Account ID exceeds bigint range")
+        return value
 
 
 def _auth_error(status_code: int, code: str, message: str) -> HTTPException:
@@ -77,25 +84,36 @@ async def fetch_current_student(
     return identity
 
 
-async def get_current_student(
+def get_bearer_token(
     request: Request,
     credentials: Annotated[
         HTTPAuthorizationCredentials | None,
         Depends(bearer_scheme),
     ],
-) -> CurrentStudent:
+) -> str:
     authorization_headers = request.headers.getlist("authorization")
     if not authorization_headers:
         raise _auth_error(401, "AUTHENTICATION_REQUIRED", "Please sign in to continue.")
-    if len(authorization_headers) != 1 or credentials is None or not credentials.credentials:
+    if (
+        len(authorization_headers) != 1
+        or credentials is None
+        or not credentials.credentials
+        or any(character.isspace() for character in credentials.credentials)
+    ):
         raise _auth_error(401, "INVALID_TOKEN", "Please sign in again.")
     if credentials.scheme.lower() != "bearer":
         raise _auth_error(401, "INVALID_TOKEN", "Please sign in again.")
 
+    return credentials.credentials
+
+
+async def get_current_student(
+    token: Annotated[str, Depends(get_bearer_token)],
+) -> CurrentStudent:
     settings = get_settings()
     try:
         async with httpx.AsyncClient(timeout=settings.backend_timeout_seconds) as client:
-            return await fetch_current_student(credentials.credentials, client, settings)
+            return await fetch_current_student(token, client, settings)
     except httpx.RequestError as exc:
         raise _account_check_unavailable() from exc
 

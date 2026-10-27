@@ -13,6 +13,14 @@ if TYPE_CHECKING:
 MAX_RESOURCE_ID = 9223372036854775807
 
 
+class BookingRulesResponse(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    minimum_duration_minutes: int
+    maximum_duration_minutes: int
+    advance_days: int
+
+
 def _iso_string(value: object) -> object:
     """Accept ISO timestamp strings without coercing numbers into timestamps."""
     if isinstance(value, datetime):

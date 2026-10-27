@@ -48,3 +48,15 @@ def test_settings_reject_invalid_backend_origin(backend_api_url: str) -> None:
 def test_settings_reject_out_of_range_backend_timeout(timeout: float) -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, backend_timeout_seconds=timeout)
+
+
+@pytest.mark.parametrize("origin", ["reservation:8002", "http://reservation:8002/api", "ftp://test"])
+def test_settings_reject_invalid_reservation_origin(origin):
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, reservation_api_url=origin)
+
+
+@pytest.mark.parametrize("timeout", [0, -1, 31])
+def test_settings_reject_invalid_reservation_timeout(timeout):
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, reservation_timeout_seconds=timeout)

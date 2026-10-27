@@ -26,6 +26,7 @@ from app.modules.reservations.dependencies import (
 from app.modules.reservations.errors import ReservationContractRoute, reservation_error
 from app.modules.reservations.schemas import (
     PersonalReservationsResponse,
+    BookingRulesResponse,
     ReservationCancelled,
     ReservationCheckInBody,
     ReservationCheckedIn,
@@ -37,6 +38,7 @@ from app.modules.reservations.service import (
     check_in_reservation,
     create_reservation,
     get_personal_reservations,
+    MIN_DURATION_MINUTES,
 )
 
 reservations_router = APIRouter(
@@ -44,6 +46,18 @@ reservations_router = APIRouter(
     tags=["reservations"],
     route_class=ReservationContractRoute,
 )
+
+
+@reservations_router.get("/booking-rules", response_model=BookingRulesResponse)
+def booking_rules(
+    _account: Annotated[CurrentAccount, Depends(get_current_account)],
+) -> BookingRulesResponse:
+    """Expose the current booking limits to Waitlist without a second policy store."""
+    return BookingRulesResponse(
+        minimum_duration_minutes=MIN_DURATION_MINUTES,
+        maximum_duration_minutes=settings.reservation_max_duration_minutes,
+        advance_days=settings.reservation_advance_days,
+    )
 
 
 @reservations_router.post("/availability", response_model=AvailabilityResponse)

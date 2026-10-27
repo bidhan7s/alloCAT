@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://allocat:allocat_dev_only@localhost:5432/allocat"
     backend_api_url: str = "http://localhost:8000"
     backend_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+    reservation_api_url: str = "http://localhost:8002"
+    reservation_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
 
     model_config = SettingsConfigDict(
         env_prefix="WAITLIST_",
@@ -33,7 +35,7 @@ class Settings(BaseSettings):
             raise ValueError("must include a database host and database name")
         return value
 
-    @field_validator("backend_api_url")
+    @field_validator("backend_api_url", "reservation_api_url")
     @classmethod
     def validate_backend_api_url(cls, value: str) -> str:
         try:

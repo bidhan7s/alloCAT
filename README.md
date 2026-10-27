@@ -161,6 +161,8 @@ Vite proxies frontend `/api` requests to the backend. Stop the stack with `docke
 
 To start only the Waitlist service and its dependencies in Compose, run `docker compose up --build db backend waitlist` from the repository root. For standalone development, copy `waitlist/.env.example` to `waitlist/.env`, install `waitlist/requirements.lock`, and run `uvicorn app.main:app --host 0.0.0.0 --port 8001` from `waitlist/`. `WAITLIST_DATABASE_URL` must point to PostgreSQL and `WAITLIST_BACKEND_API_URL` to the backend origin. The authenticated `GET /api/v1/waitlist/me` endpoint demonstrates the account check; every request forwards its bearer token to backend `GET /api/v1/users/me`. The backend owns token validation and active-account checking, and the Waitlist service requires the returned role to be `student`. Backend outages or unusable responses return a retryable `503` with `Retry-After`; no JWT signing secret is copied into the Waitlist service.
 
+The [SCRUM-82 waitlist API contract](specs/scrum-82-waitlist-endpoints.md) documents authenticated join, personal list with positions, and leave endpoints. Joining also requires the Reservation HTTP service and the configured `WAITLIST_RESERVATION_API_URL`; see the contract for native and Compose connection settings.
+
 For databases created before the Sprint 1 resource-schema corrections, read [the existing-database migration notes](specs/scrum-56-resource-migrations.md#migration-ordering-and-existing-databases). An `alembic upgrade head` alone does not convert a database that already applied the older versions of those edited migrations.
 
 ### Demo Accounts and Data
