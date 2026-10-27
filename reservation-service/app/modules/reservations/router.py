@@ -16,20 +16,25 @@ from app.modules.reservations.availability_schemas import (
 from app.modules.reservations.dependencies import (
     BookingContext,
     CancellationContext,
+    CheckInContext,
     PersonalReservationsContext,
     get_booking_context,
     get_cancellation_context,
+    get_checkin_context,
     get_personal_reservations_context,
 )
 from app.modules.reservations.errors import ReservationContractRoute, reservation_error
 from app.modules.reservations.schemas import (
     PersonalReservationsResponse,
     ReservationCancelled,
+    ReservationCheckInBody,
+    ReservationCheckedIn,
     ReservationCreateBody,
     ReservationCreated,
 )
 from app.modules.reservations.service import (
     cancel_reservation,
+    check_in_reservation,
     create_reservation,
     get_personal_reservations,
 )
@@ -98,6 +103,24 @@ def cancel(
 ) -> dict[str, str]:
     """Cancel a future confirmed reservation owned by the verified student."""
     return cancel_reservation(db, context.user_id, reservation_id)
+
+
+@reservations_router.post(
+    "/{reservation_id}/check-in",
+    status_code=status.HTTP_200_OK,
+    response_model=ReservationCheckedIn,
+)
+def check_in(
+    reservation_id: Annotated[int, Path(gt=0, le=9223372036854775807)],
+    body: ReservationCheckInBody,
+    context: Annotated[CheckInContext, Depends(get_checkin_context)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, str]:
+    """Pass the verified owner and scanned payload to the atomic service."""
+    return check_in_reservation(
+        db, context.user_id, reservation_id, body.qr_payload,
+        get_resource=context.get_resource,
+    )
 
 
 @reservations_router.post(

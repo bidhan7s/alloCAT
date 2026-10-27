@@ -1615,6 +1615,151 @@ class BookingServiceTests(unittest.TestCase):
         self.lookup.assert_called_once_with(1)
         self.service.datetime.now.assert_called_once_with(UTC)
 
+    def _checkin_http_client(self):
+        from app.auth import get_backend_client
+        from app.core.config import get_settings
+        from app.core.db import get_db
+        from app.main import app
+
+        requests = []
+        backend = {
+            "account": httpx.Response(200, json={"id": "17", "role": "student"}),
+            "resource": httpx.Response(200, json={
+                "id": "1", "kind": "ROOM", "status": "ACTIVE",
+            }),
+        }
+
+        def handler(request):
+            requests.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.headers["Authorization"], "Bearer existing-token")
+            if request.url.path == "/api/v1/users/me":
+                return backend["account"]
+            self.assertEqual(request.url.path, "/api/v1/resources/1")
+            return backend["resource"]
+
+        def database():
+            with Session(self.engine, autoflush=False) as session:
+                yield session
+
+        backend_client = self.enterContext(
+            httpx.Client(transport=httpx.MockTransport(handler))
+        )
+        previous = app.dependency_overrides.copy()
+        self.addCleanup(setattr, app, "dependency_overrides", previous)
+        # Real route, context, adapters, service, and migrated PostgreSQL storage.
+        # Only backend HTTP responses are simulated; get_db uses the isolated DB.
+        app.dependency_overrides = {
+            get_db: database,
+            get_settings: lambda: self.settings,
+            get_backend_client: lambda: backend_client,
+        }
+        client = self.enterContext(TestClient(app))
+        return client, requests, backend
+
+    def test_checkin_http_postgres_first_success(self):
+        booking = self._book(user_id=17)
+        before = self._checkin_rejection_snapshot()
+        client, requests, _backend = self._checkin_http_client()
+        accepted_time = START + timedelta(minutes=1, microseconds=123456)
+        self.service.datetime.now.return_value = accepted_time
+
+        response = client.post(
+            f"/api/v1/reservations/{booking['id']}/check-in",
+            json={"qrPayload": "room:1"},
+            headers={"Authorization": "Bearer existing-token"},
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.json(), self._assert_atomic_checkin_success(
+            booking, accepted_time, before[1],
+        ))
+        self.assertEqual(
+            [request.url.path for request in requests],
+            ["/api/v1/users/me", "/api/v1/resources/1"],
+        )
+
+    def test_checkin_http_postgres_late_repeat_preserves_original_success(self):
+        booking = self._book(user_id=17)
+        client, requests, backend = self._checkin_http_client()
+        accepted_time = START + timedelta(minutes=1, microseconds=123456)
+        self.service.datetime.now.return_value = accepted_time
+        url = f"/api/v1/reservations/{booking['id']}/check-in"
+        headers = {"Authorization": "Bearer existing-token"}
+        first = client.post(url, json={"qrPayload": "room:1"}, headers=headers)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.headers["Cache-Control"], "no-store")
+        expected = {
+            "id": booking["id"], "status": "ACTIVE",
+            "checkedInAt": accepted_time.isoformat().replace("+00:00", "Z"),
+        }
+        self.assertEqual(first.json(), expected)
+        before = self._checkin_rejection_snapshot()
+        self.assertEqual(len(before[2]), 1)
+        requests.clear()
+        backend["resource"] = httpx.Response(503)
+        self.service.datetime.now.return_value = END
+        statements = []
+
+        def record_statement(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        event.listen(self.engine, "before_cursor_execute", record_statement)
+        try:
+            repeat = client.post(url, json={"qrPayload": "room:1"}, headers=headers)
+        finally:
+            event.remove(self.engine, "before_cursor_execute", record_statement)
+
+        self.assertEqual(repeat.status_code, 200, repeat.text)
+        self.assertEqual(repeat.headers["Cache-Control"], "no-store")
+        self.assertEqual(repeat.json(), expected)
+        self.assertEqual(
+            [request.url.path for request in requests], ["/api/v1/users/me"],
+        )
+        self.assertTrue(statements)
+        self.assertTrue(
+            all(statement.lstrip().upper().startswith("SELECT") for statement in statements),
+            statements,
+        )
+        self.assertEqual(self._checkin_rejection_snapshot(), before)
+
+    def test_checkin_http_postgres_rejections_preserve_storage(self):
+        booking = self._book(user_id=17)
+        client, requests, backend = self._checkin_http_client()
+        self.service.datetime.now.return_value = START
+        url = f"/api/v1/reservations/{booking['id']}/check-in"
+        for account_id, resource_status, expected_status, expected_code in (
+            ("18", "ACTIVE", 404, "RESERVATION_NOT_FOUND"),
+            ("17", "DISABLED", 409, "ROOM_DISABLED"),
+        ):
+            with self.subTest(account_id=account_id, resource_status=resource_status):
+                backend["account"] = httpx.Response(200, json={
+                    "id": account_id, "role": "student",
+                })
+                backend["resource"] = httpx.Response(200, json={
+                    "id": "1", "kind": "ROOM", "status": resource_status,
+                })
+                requests.clear()
+                before = self._checkin_rejection_snapshot()
+
+                response = client.post(
+                    url, json={"qrPayload": "room:1"},
+                    headers={"Authorization": "Bearer existing-token"},
+                )
+
+                self.assertEqual(response.status_code, expected_status, response.text)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                detail = response.json()["detail"]
+                self.assertEqual(detail["code"], expected_code)
+                self.assertIsInstance(detail["message"], str)
+                self.assertEqual(detail["fieldErrors"], [])
+                self.assertEqual(self._checkin_rejection_snapshot(), before)
+                paths = ["/api/v1/users/me"]
+                if account_id == "17":
+                    paths.append("/api/v1/resources/1")
+                self.assertEqual([request.url.path for request in requests], paths)
+
     def test_mark_no_show_releases_an_overdue_room_booking(self):
         result = self._book()
         reservation_id = int(result["id"])

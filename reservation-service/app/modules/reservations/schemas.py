@@ -65,6 +65,24 @@ class ReservationCancelled(BaseModel):
     released_at: AwareDatetime
 
 
+class ReservationCheckInBody(BaseModel):
+    """Accept scanned text; room identity and eligibility belong to the service."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    qr_payload: str = Field(alias="qrPayload", strict=True, max_length=24)
+
+
+class ReservationCheckedIn(BaseModel):
+    """A successful first scan or acknowledgement of a previous check-in."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    id: str
+    status: Literal["ACTIVE", "COMPLETED", "EXPIRED"]
+    checked_in_at: AwareDatetime
+
+
 class ReservationResourceSummary(BaseModel):
     """Resource API information displayed alongside reservation history."""
 

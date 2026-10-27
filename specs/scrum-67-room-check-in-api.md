@@ -75,9 +75,11 @@ a repeat. A check-in paired with a state other than `ACTIVE`, `COMPLETED`, or
 2. Lock and reload the caller-owned reservation with `SELECT ... FOR UPDATE`.
 3. Validate the QR against its stored `resource_id`; then read its `CheckIn`.
 4. If a record exists, apply the repeat rules and return its original timestamp.
-5. Otherwise require `CONFIRMED`, a stored deadline, an unreleased allocation,
-   and live resource kind/status eligibility; sample server time and check the
-   first-scan window.
+5. Otherwise require `CONFIRMED`, then fetch and validate live resource metadata
+   and reject non-`ROOM` resources. For a room, require the stored deadline,
+   lock and verify its unreleased allocation, then require resource status
+   `ACTIVE`. Sample server time after these checks and enforce the first-scan
+   window. Equipment is rejected before room-specific deadline/allocation checks.
 6. Insert the check-in and set `ACTIVE` together; commit before success.
 
 Reuse the existing check-in table and reservation-before-allocation lock order.
@@ -175,7 +177,12 @@ resource adapter's explicit `401` handling. Only its recognized missing-resource
 response establishes deletion; unexpected/malformed responses become `503`.
 A valid repeat has no resource lookup or resource-status failure. Rejections
 leave check-in, reservation, allocation, and deadline storage unchanged. The
-transaction sequence defines precedence when multiple conditions fail.
+transaction sequence defines precedence when multiple conditions fail: after
+ownership/QR and repeat handling, first scans check `CONFIRMED`, resource lookup
+and metadata validity, room kind, room deadline/allocation invariants, resource
+status, then time eligibility. In particular, equipment returns
+`409 RESOURCE_NOT_ROOM` despite its normal null room deadline; a room with a
+missing deadline still returns `500 INTERNAL_ERROR`.
 
 ## Policy rationale
 
