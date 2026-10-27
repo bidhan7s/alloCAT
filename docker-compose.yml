@@ -59,6 +59,8 @@ services:
       WAITLIST_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-allocat}:${POSTGRES_PASSWORD:-allocat_dev_only}@db:5432/${POSTGRES_DB:-allocat}
       WAITLIST_BACKEND_API_URL: http://backend:8000
       WAITLIST_BACKEND_TIMEOUT_SECONDS: ${WAITLIST_BACKEND_TIMEOUT_SECONDS:-2}
+      WAITLIST_RESERVATION_API_URL: ${WAITLIST_RESERVATION_API_URL:-http://host.docker.internal:8002}
+      WAITLIST_RESERVATION_TIMEOUT_SECONDS: ${WAITLIST_RESERVATION_TIMEOUT_SECONDS:-2}
     ports: ["${WAITLIST_PORT:-8001}:8001"]
     depends_on:
       db: { condition: service_healthy }
