@@ -1001,6 +1001,158 @@ class BookingServiceTests(unittest.TestCase):
             error_code="CHECKIN_WINDOW_CLOSED",
         )
 
+    def _checkin_rejection_snapshot(self):
+        with self.engine.connect() as connection:
+            return tuple(
+                connection.execute(text(
+                    f"SELECT * FROM {table} ORDER BY id"
+                )).mappings().all()
+                for table in ("reservations", "resource_allocations", "check_ins")
+            )
+
+    def _assert_checkin_rejected(
+        self, reservation_id, status_code, code, *, user_id=7, payload="room:1",
+    ):
+        before = self._checkin_rejection_snapshot()
+        with Session(self.engine) as session:
+            with self.assertRaises(HTTPException) as caught:
+                self.service.check_in_reservation(
+                    session, user_id, int(reservation_id), payload,
+                    get_resource=self.lookup,
+                )
+            self.assertFalse(session.in_transaction())
+        # Check storage even when the status/code assertion subsequently fails.
+        self.assertEqual(self._checkin_rejection_snapshot(), before)
+        self.assertEqual(
+            (caught.exception.status_code, caught.exception.detail["code"]),
+            (status_code, code),
+        )
+        return caught.exception
+
+    def test_checkin_rejects_missing_or_other_owner_without_changes(self):
+        booking = self._book()
+        self.lookup.reset_mock()
+        self.service.datetime.now.return_value = START
+        for reservation_id, user_id in ((booking["id"], 8), (999999, 7)):
+            with self.subTest(reservation_id=reservation_id, user_id=user_id):
+                self._assert_checkin_rejected(
+                    reservation_id, 404, "RESERVATION_NOT_FOUND", user_id=user_id,
+                )
+                self.lookup.assert_not_called()
+
+    def test_checkin_rejects_malformed_qr_without_changes(self):
+        booking = self._book()
+        self.lookup.reset_mock()
+        self.service.datetime.now.return_value = START
+        for payload in ("", "room:01", "room:0", "room:9223372036854775808", "room:1 "):
+            with self.subTest(payload=payload):
+                self._assert_checkin_rejected(
+                    booking["id"], 422, "INVALID_ROOM_QR", payload=payload,
+                )
+                self.lookup.assert_not_called()
+
+    def test_checkin_rejects_wrong_room_qr_without_changes(self):
+        booking = self._book()
+        self.lookup.reset_mock()
+        self.service.datetime.now.return_value = START
+        self._assert_checkin_rejected(
+            booking["id"], 409, "ROOM_QR_MISMATCH", payload="room:2",
+        )
+        self.lookup.assert_not_called()
+
+    def test_checkin_rejects_equipment_without_changes(self):
+        self.lookup.return_value = self.service.BookingResource(
+            id=1, status="ACTIVE", kind="EQUIPMENT",
+        )
+        booking = self._book()
+        # Keep the real equipment fixture: booking stores no room deadline.
+        before = self._checkin_rejection_snapshot()
+        self.assertIsNone(before[0][0]["checkin_deadline"])
+        self.lookup.reset_mock()
+        self.service.datetime.now.return_value = START
+        self._assert_checkin_rejected(booking["id"], 409, "RESOURCE_NOT_ROOM")
+
+    def test_checkin_rejects_inactive_resources_without_changes(self):
+        booking = self._book()
+        self.service.datetime.now.return_value = START
+        for status, code in (
+            ("DISABLED", "ROOM_DISABLED"),
+            ("MAINTENANCE", "ROOM_UNAVAILABLE"),
+            ("RETIRED", "ROOM_UNAVAILABLE"),
+        ):
+            with self.subTest(status=status):
+                self.lookup.reset_mock()
+                self.lookup.return_value = self.service.BookingResource(
+                    id=1, status=status, kind="ROOM",
+                )
+                self._assert_checkin_rejected(booking["id"], 409, code)
+                self.lookup.assert_called_once_with(1)
+
+    def test_checkin_rejects_missing_resource_without_changes(self):
+        booking = self._book()
+        self.lookup.reset_mock()
+        self.lookup.return_value = None
+        self.service.datetime.now.return_value = START
+        self._assert_checkin_rejected(booking["id"], 404, "RESOURCE_NOT_FOUND")
+        self.lookup.assert_called_once_with(1)
+
+    def test_checkin_rejects_resource_api_failure_without_changes(self):
+        from app.resources import resource_service_unavailable
+
+        booking = self._book()
+        self.lookup.reset_mock()
+        error = resource_service_unavailable()
+        self.lookup.side_effect = error
+        self.service.datetime.now.return_value = START
+
+        caught = self._assert_checkin_rejected(
+            booking["id"], 503, "RESOURCE_SERVICE_UNAVAILABLE",
+        )
+
+        self.assertIs(caught, error)
+        self.assertTrue(caught.detail["retryable"])
+        self.assertEqual(caught.headers["Retry-After"], "5")
+        self.lookup.assert_called_once_with(1)
+
+    def test_checkin_rejects_ineligible_states_without_changes(self):
+        statuses = ("AWAITING_CHECKIN", "ACTIVE", "COMPLETED", "CANCELLED", "NO_SHOW", "EXPIRED")
+        for index, status in enumerate(statuses):
+            with self.subTest(status=status):
+                self.service.datetime.now.return_value = NOW
+                start = START + timedelta(hours=index)
+                booking = self._book(start=start, end=start + timedelta(hours=1))
+                held = status in ("AWAITING_CHECKIN", "ACTIVE")
+                moment = start + timedelta(hours=1)
+                # Commit lifecycle timestamps and terminal allocation release
+                # together, preserving the real deferred database constraints.
+                with self.engine.begin() as connection:
+                    connection.execute(text(
+                        "UPDATE reservations SET status = :status, "
+                        "cancelled_at = :cancelled_at, no_show_at = :no_show_at, "
+                        "completed_at = :completed_at, released_at = :released_at "
+                        "WHERE id = :id"
+                    ), {
+                        "id": int(booking["id"]), "status": status,
+                        "cancelled_at": start - timedelta(minutes=1) if status == "CANCELLED" else None,
+                        "no_show_at": start + timedelta(minutes=15) if status == "NO_SHOW" else None,
+                        "completed_at": moment if status == "COMPLETED" else None,
+                        "released_at": None if held else moment,
+                    })
+                    if not held:
+                        connection.execute(text(
+                            "UPDATE resource_allocations SET released_at = :moment "
+                            "WHERE reservation_id = :id"
+                        ), {"moment": moment, "id": int(booking["id"])})
+                self.assertEqual(self._checkin_rejection_snapshot()[2], [])
+                self.lookup.reset_mock()
+                self.service.datetime.now.return_value = start
+
+                self._assert_checkin_rejected(
+                    booking["id"], 409, "RESERVATION_NOT_CHECKIN_ELIGIBLE",
+                )
+
+                self.lookup.assert_not_called()
+
     def test_mark_no_show_releases_an_overdue_room_booking(self):
         result = self._book()
         reservation_id = int(result["id"])
