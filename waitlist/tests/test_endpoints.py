@@ -118,6 +118,8 @@ def test_invalid_identity_never_inserts(api, identity):
     {"resourceId": True}, {"resourceId": "11"}, {"resourceId": 11.0},
     {"resourceId": 0}, {"resourceId": 9223372036854775808},
     {"desiredStart": 1893938400}, {"desiredStart": "2030-01-06T14:00:00"},
+    {"desiredStart": "0001-01-01T00:00:00+14:00"},
+    {"desiredEnd": "9999-12-31T23:59:59-14:00"},
     {"desiredEnd": None}, {"userId": "99"}, {"status": "OFFERED"},
     {"position": 1}, {"desired_start": "2030-01-06T14:00:00Z"},
 ])
@@ -213,6 +215,24 @@ def test_availability_must_echo_the_requested_interval(api):
         "items": [{"resourceId": "11", "isAvailable": False}],
     })
     assert_rejected(api, join(api), 503, "AVAILABILITY_CHECK_UNAVAILABLE")
+
+
+@pytest.mark.parametrize("field,value", [
+    ("startTime", "0001-01-01T00:00:00+14:00"),
+    ("endTime", "9999-12-31T23:59:59-14:00"),
+])
+def test_availability_utc_overflow_is_a_retryable_dependency_failure(api, field, value):
+    body = api["body"]
+    response_body = {
+        "startTime": body["desiredStart"], "endTime": body["desiredEnd"],
+        "items": [{"resourceId": "11", "isAvailable": False}],
+        field: value,
+    }
+    api["overrides"]["/api/v1/reservations/availability"] = httpx.Response(200, json=response_body)
+    response = join(api)
+    assert_rejected(api, response, 503, "AVAILABILITY_CHECK_UNAVAILABLE")
+    assert response.json()["detail"]["retryable"] is True
+    assert response.headers["Retry-After"] == "5"
 
 
 @pytest.mark.parametrize("rules", [

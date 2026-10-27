@@ -15,7 +15,10 @@ def parse_time(value: object) -> datetime:
     moment = datetime.fromisoformat(value)
     if moment.tzinfo is None or moment.utcoffset() is None:
         raise ValueError("Times must include a UTC offset.")
-    return moment.astimezone(UTC)
+    try:
+        return moment.astimezone(UTC)
+    except OverflowError as exc:
+        raise ValueError("Timestamp must be representable in UTC.") from exc
 
 
 class WaitlistJoin(BaseModel):
