@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import WaitlistEntry
@@ -24,3 +24,22 @@ def list_queue_entries(
         .order_by(WaitlistEntry.created_at, WaitlistEntry.id)
     )
     return list(session.scalars(statement))
+
+
+def personal_entries_with_positions(session: Session, user_id: int):
+    """Rank every active queue before filtering to the authenticated owner."""
+    positions = select(
+        WaitlistEntry.id,
+        func.row_number().over(
+            partition_by=(
+                WaitlistEntry.resource_id, WaitlistEntry.desired_start, WaitlistEntry.desired_end,
+            ),
+            order_by=(WaitlistEntry.created_at, WaitlistEntry.id),
+        ).label("position"),
+    ).where(WaitlistEntry.status.in_(ACTIVE_WAITLIST_STATUSES)).subquery()
+    return session.execute(
+        select(WaitlistEntry, positions.c.position)
+        .join(positions, positions.c.id == WaitlistEntry.id)
+        .where(WaitlistEntry.user_id == user_id)
+        .order_by(WaitlistEntry.created_at, WaitlistEntry.id)
+    ).all()
