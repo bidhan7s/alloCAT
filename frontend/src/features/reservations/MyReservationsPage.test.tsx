@@ -1,6 +1,7 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ApiRequest } from "../../api";
 import App from "../../App";
 import { AuthContext, type AuthState } from "../auth/context";
@@ -32,7 +33,23 @@ function mount(
   </AuthContext.Provider></MemoryRouter>);
 }
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
+beforeEach(() => {
+  // jsdom has no native dialog methods. Real-browser checks cover Escape and focus trapping.
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value: function (this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value: function (this: HTMLDialogElement) {
+      if (!this.open) return;
+      this.open = false;
+      this.dispatchEvent(new Event("close"));
+    } },
+  });
+});
+
+afterEach(() => {
+  cleanup(); vi.restoreAllMocks(); vi.useRealTimers();
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+});
 
 it("opens the page and navigation link for a student", async () => {
   const request = vi.fn<ApiRequest>().mockResolvedValueOnce({ items: [] });
@@ -82,32 +99,97 @@ it("retries a failed load and displays a reservation with missing resource detai
 });
 
 it("cancels once, disables duplicate clicks, and updates only the cancelled card", async () => {
+  const user = userEvent.setup();
   let resolve!: (value: { id: string; status: string; cancelledAt: string; releasedAt: string }) => void;
   const request = vi.fn<ApiRequest>()
     .mockResolvedValueOnce({ items: [reservation, { ...reservation, id: "18", status: "ACTIVE" }] })
     .mockImplementationOnce(() => new Promise(done => { resolve = done; }));
   mount(request);
   const button = await screen.findByRole("button", { name: "Cancel reservation for Study room" });
-  fireEvent.click(button);
-  fireEvent.click(button);
+  await user.click(button);
+  expect(request).toHaveBeenCalledTimes(1);
+  const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel reservation" });
+  await user.dblClick(confirm);
   await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   expect((button as HTMLButtonElement).disabled).toBe(true);
+  expect((confirm as HTMLButtonElement).disabled).toBe(true);
+  const escape = new Event("cancel", { cancelable: true });
+  fireEvent(screen.getByRole("dialog"), escape);
+  expect(escape.defaultPrevented).toBe(true);
+  expect(screen.getByRole("dialog")).toBeTruthy();
   expect(request).toHaveBeenLastCalledWith("/v1/reservations/17/cancel", { method: "POST" });
   await act(async () => resolve({ id: "17", status: "CANCELLED", cancelledAt: new Date().toISOString(), releasedAt: new Date().toISOString() }));
   await screen.findByText("Cancelled");
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByText("Checked in")).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Cancel reservation/ })).toBeNull();
 });
 
 it("keeps the confirmed reservation and offers another attempt after cancellation fails", async () => {
+  const user = userEvent.setup();
   const request = vi.fn<ApiRequest>()
     .mockResolvedValueOnce({ items: [reservation] })
     .mockRejectedValueOnce(new Error("Please try again."));
   mount(request);
-  fireEvent.click(await screen.findByRole("button", { name: "Cancel reservation for Study room" }));
+  await user.click(await screen.findByRole("button", { name: "Cancel reservation for Study room" }));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel reservation" }));
   expect((await screen.findByRole("alert")).textContent).toContain("Cancellation failed");
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByText("Confirmed")).toBeTruthy();
   await waitFor(() => expect((screen.getByRole("button", { name: /Cancel reservation for/ }) as HTMLButtonElement).disabled).toBe(false));
+});
+
+it("shows the reservation details and keeps the reservation without sending cancellation", async () => {
+  const user = userEvent.setup();
+  const request = vi.fn<ApiRequest>().mockResolvedValue({ items: [reservation] });
+  mount(request);
+  const trigger = await screen.findByRole("button", { name: "Cancel reservation for Study room" });
+  await user.click(trigger);
+  const dialog = screen.getByRole("dialog", { name: "Cancel this reservation?" });
+  expect(dialog.textContent).toContain("Study room");
+  expect(dialog.textContent).toContain("will release the reserved time");
+  expect(within(dialog).getByText(/AM|PM/)).toBeTruthy();
+  const keep = within(dialog).getByRole("button", { name: "Keep reservation" });
+  expect(document.activeElement).toBe(keep);
+  expect(request).toHaveBeenCalledTimes(1);
+  const escape = new Event("cancel", { cancelable: true });
+  fireEvent(dialog, escape);
+  expect(escape.defaultPrevented).toBe(false);
+  await user.click(keep);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(screen.getByText("Confirmed")).toBeTruthy();
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("confirms only the chosen reservation when multiple cards are shown", async () => {
+  const user = userEvent.setup();
+  const request = vi.fn<ApiRequest>()
+    .mockResolvedValueOnce({ items: [reservation, { ...reservation, id: "18", resourceId: "4", resource: null }] })
+    .mockResolvedValueOnce({ id: "18", status: "CANCELLED", cancelledAt: new Date().toISOString(), releasedAt: new Date().toISOString() });
+  mount(request);
+  await user.click(await screen.findByRole("button", { name: "Cancel reservation for Resource 4" }));
+  const dialog = screen.getByRole("dialog", { name: "Cancel this reservation?" });
+  expect(dialog.textContent).toContain("Resource 4");
+  await user.click(within(dialog).getByRole("button", { name: "Cancel reservation" }));
+  await screen.findByText("Cancelled");
+  expect(request).toHaveBeenLastCalledWith("/v1/reservations/18/cancel", { method: "POST" });
+  expect(screen.getByRole("button", { name: "Cancel reservation for Study room" })).toBeTruthy();
+});
+
+it("closes an open confirmation when the reservation reaches its start time", async () => {
+  vi.useFakeTimers();
+  const start = Date.now() + 60_000;
+  const request = vi.fn<ApiRequest>().mockResolvedValue({ items: [{ ...reservation, startTime: new Date(start).toISOString() }] });
+  mount(request);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  fireEvent.click(screen.getByRole("button", { name: /Cancel reservation for/ }));
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Cancel reservation for/ })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Study room" }));
+  expect(request).toHaveBeenCalledTimes(1);
 });
 
 it("removes the cancel action when the start time arrives without reloading the page", async () => {
