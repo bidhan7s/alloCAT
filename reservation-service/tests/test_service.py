@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 
@@ -1276,6 +1276,344 @@ class BookingServiceTests(unittest.TestCase):
             booking, original_time, END, payload="room:2",
             error=(409, "ROOM_QR_MISMATCH"),
         )
+
+    def _wait_for_checkin_blocker(self, waiter_pid, blocker_pid):
+        # Observe the actual dependency instead of assuming a scheduling delay
+        # means the other transaction has reached its locking query.
+        timeout = time.monotonic() + 5
+        with self.engine.connect() as connection:
+            while time.monotonic() < timeout:
+                blocked = connection.scalar(text(
+                    "SELECT :blocker = ANY(pg_blocking_pids(:waiter))"
+                ), {"blocker": blocker_pid, "waiter": waiter_pid})
+                if blocked:
+                    return
+        self.fail("Expected transaction did not block on the lock holder")
+
+    def _assert_atomic_checkin_success(self, booking, original_time, original_allocations):
+        reservations, allocations, check_ins = self._checkin_rejection_snapshot()
+        self.assertEqual(len(reservations), 1)
+        self.assertEqual(reservations[0]["status"], "ACTIVE")
+        self.assertIsNone(reservations[0]["no_show_at"])
+        self.assertIsNone(reservations[0]["released_at"])
+        self.assertEqual(allocations, original_allocations)
+        self.assertEqual(len(allocations), 1)
+        self.assertIsNone(allocations[0]["released_at"])
+        self.assertEqual(len(check_ins), 1)
+        self.assertEqual(check_ins[0]["reservation_id"], int(booking["id"]))
+        self.assertEqual(check_ins[0]["method"], "QR")
+        self.assertEqual(check_ins[0]["checked_in_at"], original_time)
+        return {
+            "id": booking["id"], "status": "ACTIVE",
+            "checkedInAt": original_time.isoformat().replace("+00:00", "Z"),
+        }
+
+    def test_checkin_atomic_failure_after_flush_rolls_back_and_can_retry(self):
+        from app.models import CheckIn, Reservation
+
+        booking = self._book()
+        reservation_id = int(booking["id"])
+        before = self._checkin_rejection_snapshot()
+        self.service.datetime.now.return_value = START
+
+        with Session(self.engine) as session:
+            def fail_after_flush():
+                session.flush()
+                self.assertEqual(session.scalar(select(Reservation.status).where(
+                    Reservation.id == reservation_id,
+                )), "ACTIVE")
+                self.assertIsNotNone(session.scalar(select(CheckIn.id).where(
+                    CheckIn.reservation_id == reservation_id,
+                )))
+                raise RuntimeError("Injected failure after flush")
+
+            with patch.object(session, "commit", side_effect=fail_after_flush):
+                with self.assertRaisesRegex(RuntimeError, "Injected failure after flush"):
+                    self.service.check_in_reservation(
+                        session, 7, reservation_id, "room:1", get_resource=self.lookup,
+                    )
+            self.assertFalse(session.in_transaction())
+            self.assertEqual(self._checkin_rejection_snapshot(), before)
+
+            accepted_time = START + timedelta(minutes=2, microseconds=123456)
+            self.service.datetime.now.return_value = accepted_time
+            response = self.service.check_in_reservation(
+                session, 7, reservation_id, "room:1", get_resource=self.lookup,
+            )
+            self.assertFalse(session.in_transaction())
+        self.assertEqual(response, self._assert_atomic_checkin_success(
+            booking, accepted_time, before[1],
+        ))
+
+    def test_checkin_atomic_deferred_commit_failure_rolls_back_and_can_retry(self):
+        booking = self._book()
+        before = self._checkin_rejection_snapshot()
+        self.service.datetime.now.return_value = START
+
+        # Inject a real deferred PostgreSQL failure: explicit flush succeeds,
+        # and the constraint raises only when the actual COMMIT is attempted.
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                CREATE FUNCTION fail_checkin_commit() RETURNS trigger
+                LANGUAGE plpgsql AS $$ BEGIN
+                    RAISE EXCEPTION 'Injected deferred check-in failure'
+                    USING ERRCODE = '23514';
+                END $$;
+                CREATE CONSTRAINT TRIGGER fail_checkin_commit
+                AFTER INSERT ON check_ins DEFERRABLE INITIALLY DEFERRED
+                FOR EACH ROW EXECUTE FUNCTION fail_checkin_commit();
+            """))
+        try:
+            with Session(self.engine) as session:
+                real_commit = session.commit
+
+                def flush_then_commit():
+                    session.flush()
+                    real_commit()
+
+                with patch.object(session, "commit", side_effect=flush_then_commit):
+                    with self.assertRaises(IntegrityError) as caught:
+                        self.service.check_in_reservation(
+                            session, 7, int(booking["id"]), "room:1",
+                            get_resource=self.lookup,
+                        )
+                self.assertEqual(caught.exception.orig.sqlstate, "23514")
+                self.assertFalse(session.in_transaction())
+            self.assertEqual(self._checkin_rejection_snapshot(), before)
+        finally:
+            with self.engine.begin() as connection:
+                connection.execute(text("DROP TRIGGER fail_checkin_commit ON check_ins"))
+                connection.execute(text("DROP FUNCTION fail_checkin_commit()"))
+
+        accepted_time = START + timedelta(minutes=2, microseconds=123456)
+        self.service.datetime.now.return_value = accepted_time
+        with Session(self.engine) as session:
+            response = self.service.check_in_reservation(
+                session, 7, int(booking["id"]), "room:1", get_resource=self.lookup,
+            )
+            self.assertFalse(session.in_transaction())
+        self.assertEqual(response, self._assert_atomic_checkin_success(
+            booking, accepted_time, before[1],
+        ))
+
+    def test_checkin_atomic_simultaneous_scans_store_one_original_timestamp(self):
+        booking = self._book()
+        before = self._checkin_rejection_snapshot()
+        accepted_time = START + timedelta(minutes=1, microseconds=123456)
+        self.service.datetime.now.return_value = accepted_time
+        self.lookup.reset_mock()
+        ready = [Event(), Event()]
+        barrier = Barrier(2)
+        before_commit, release = Event(), Event()
+        pids = [None, None]
+        writers = []
+
+        def scan(index):
+            with Session(self.engine) as session:
+                pids[index] = session.scalar(text("SELECT pg_backend_pid()"))
+                ready[index].set()
+                real_commit = session.commit
+
+                def pause_writer_commit():
+                    writes = bool(session.new or session.dirty)
+                    session.flush()
+                    if writes:
+                        writers.append(index)
+                        before_commit.set()
+                        self.assertTrue(release.wait(8), "Writer was not released")
+                    real_commit()
+
+                barrier.wait(timeout=5)
+                with patch.object(session, "commit", side_effect=pause_writer_commit):
+                    response = self.service.check_in_reservation(
+                        session, 7, int(booking["id"]), "room:1", get_resource=self.lookup,
+                    )
+                self.assertFalse(session.in_transaction())
+                return response
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(scan, index) for index in range(2)]
+            try:
+                self.assertTrue(all(signal.wait(5) for signal in ready))
+                self.assertTrue(before_commit.wait(5))
+                self.assertEqual(len(writers), 1)
+                self._wait_for_checkin_blocker(pids[1 - writers[0]], pids[writers[0]])
+            finally:
+                release.set()
+            results = [future.result(timeout=15) for future in futures]
+
+        expected = self._assert_atomic_checkin_success(booking, accepted_time, before[1])
+        self.assertEqual(results, [expected, expected])
+        self.assertEqual(len(writers), 1)
+        self.lookup.assert_called_once_with(1)
+
+    def test_checkin_atomic_wins_worker_waits_and_skips(self):
+        from app.modules.reservations.no_show import mark_no_show
+
+        booking = self._book()
+        before = self._checkin_rejection_snapshot()
+        deadline = before[0][0]["checkin_deadline"]
+        accepted_time = deadline - timedelta(microseconds=1)
+        self.service.datetime.now.return_value = accepted_time
+        self.lookup.reset_mock()
+        before_commit, release, worker_started = Event(), Event(), Event()
+        pids = {}
+
+        def scan():
+            with Session(self.engine) as session:
+                pids["scan"] = session.scalar(text("SELECT pg_backend_pid()"))
+                real_commit = session.commit
+
+                def pause_commit():
+                    session.flush()
+                    before_commit.set()
+                    self.assertTrue(release.wait(8), "Check-in was not released")
+                    real_commit()
+
+                with patch.object(session, "commit", side_effect=pause_commit):
+                    response = self.service.check_in_reservation(
+                        session, 7, int(booking["id"]), "room:1", get_resource=self.lookup,
+                    )
+                self.assertFalse(session.in_transaction())
+                return response
+
+        def worker():
+            with Session(self.engine) as session:
+                pids["worker"] = session.scalar(text("SELECT pg_backend_pid()"))
+                worker_started.set()
+                changed = mark_no_show(session, int(booking["id"]), deadline)
+                self.assertFalse(session.in_transaction())
+                return changed
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            checkin_future = pool.submit(scan)
+            try:
+                self.assertTrue(before_commit.wait(5))
+                worker_future = pool.submit(worker)
+                self.assertTrue(worker_started.wait(5))
+                self._wait_for_checkin_blocker(pids["worker"], pids["scan"])
+            finally:
+                release.set()
+            response = checkin_future.result(timeout=15)
+            self.assertFalse(worker_future.result(timeout=15))
+
+        self.assertEqual(response, self._assert_atomic_checkin_success(
+            booking, accepted_time, before[1],
+        ))
+        self.lookup.assert_called_once_with(1)
+
+    def test_checkin_atomic_worker_wins_waiting_scan_reloads_no_show(self):
+        from app.models import Reservation
+        from app.modules.reservations.no_show import mark_no_show
+
+        booking = self._book()
+        before = self._checkin_rejection_snapshot()
+        deadline = before[0][0]["checkin_deadline"]
+        self.service.datetime.now.return_value = deadline
+        self.lookup.reset_mock()
+        before_commit, release, scan_started = Event(), Event(), Event()
+        pids = {}
+
+        def worker():
+            with Session(self.engine) as session:
+                pids["worker"] = session.scalar(text("SELECT pg_backend_pid()"))
+                real_commit = session.commit
+
+                def pause_commit():
+                    session.flush()
+                    before_commit.set()
+                    self.assertTrue(release.wait(8), "Worker was not released")
+                    real_commit()
+
+                with patch.object(session, "commit", side_effect=pause_commit):
+                    changed = mark_no_show(session, int(booking["id"]), deadline)
+                self.assertFalse(session.in_transaction())
+                return changed
+
+        def scan():
+            with Session(self.engine) as session:
+                # Keep a stale identity-map instance; the locked query must
+                # refresh it after the worker's transaction commits.
+                reservation = session.get(Reservation, int(booking["id"]))
+                self.assertEqual(reservation.status, "CONFIRMED")
+                pids["scan"] = session.scalar(text("SELECT pg_backend_pid()"))
+                scan_started.set()
+                with self.assertRaises(HTTPException) as caught:
+                    self.service.check_in_reservation(
+                        session, 7, int(booking["id"]), "room:1", get_resource=self.lookup,
+                    )
+                self.assertFalse(session.in_transaction())
+                return caught.exception
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            worker_future = pool.submit(worker)
+            try:
+                self.assertTrue(before_commit.wait(5))
+                scan_future = pool.submit(scan)
+                self.assertTrue(scan_started.wait(5))
+                self._wait_for_checkin_blocker(pids["scan"], pids["worker"])
+            finally:
+                release.set()
+            self.assertTrue(worker_future.result(timeout=15))
+            error = scan_future.result(timeout=15)
+
+        self.assertEqual(
+            (error.status_code, error.detail["code"]),
+            (409, "RESERVATION_NOT_CHECKIN_ELIGIBLE"),
+        )
+        reservations, allocations, check_ins = self._checkin_rejection_snapshot()
+        self.assertEqual(reservations[0]["status"], "NO_SHOW")
+        self.assertEqual(reservations[0]["no_show_at"], deadline)
+        self.assertEqual(reservations[0]["released_at"], deadline)
+        self.assertEqual(allocations[0], {**before[1][0], "released_at": deadline})
+        self.assertEqual(check_ins, [])
+        self.lookup.assert_not_called()
+
+    def test_checkin_atomic_lock_wait_crossing_deadline_rejects_without_changes(self):
+        from app.models import Reservation
+
+        booking = self._book()
+        before = self._checkin_rejection_snapshot()
+        deadline = before[0][0]["checkin_deadline"]
+        self.service.datetime.now.return_value = deadline - timedelta(microseconds=1)
+        self.service.datetime.now.reset_mock()
+        self.lookup.reset_mock()
+        started = Event()
+        pids = {}
+
+        def scan():
+            with Session(self.engine) as session:
+                pids["scan"] = session.scalar(text("SELECT pg_backend_pid()"))
+                started.set()
+                with self.assertRaises(HTTPException) as caught:
+                    self.service.check_in_reservation(
+                        session, 7, int(booking["id"]), "room:1", get_resource=self.lookup,
+                    )
+                self.assertFalse(session.in_transaction())
+                return caught.exception
+
+        with Session(self.engine) as blocker, ThreadPoolExecutor(max_workers=1) as pool:
+            blocker_pid = blocker.scalar(text("SELECT pg_backend_pid()"))
+            blocker.scalar(select(Reservation).where(
+                Reservation.id == int(booking["id"]),
+            ).with_for_update())
+            future = pool.submit(scan)
+            try:
+                self.assertTrue(started.wait(5))
+                self._wait_for_checkin_blocker(pids["scan"], blocker_pid)
+                self.service.datetime.now.assert_not_called()
+                self.lookup.assert_not_called()
+                self.service.datetime.now.return_value = deadline
+            finally:
+                blocker.rollback()
+            error = future.result(timeout=15)
+
+        self.assertEqual(
+            (error.status_code, error.detail["code"]), (409, "CHECKIN_WINDOW_CLOSED"),
+        )
+        self.assertEqual(self._checkin_rejection_snapshot(), before)
+        self.lookup.assert_called_once_with(1)
+        self.service.datetime.now.assert_called_once_with(UTC)
 
     def test_mark_no_show_releases_an_overdue_room_booking(self):
         result = self._book()
