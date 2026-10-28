@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import App from "../../App";
 import { AuthContext, type AuthState } from "../auth/context";
@@ -39,6 +39,8 @@ function deferred() {
 
 const result: ReservationCheckedIn = { id: "9223372036854775807", status: "ACTIVE", checkedInAt: "2026-10-26T15:04:00.123456Z" };
 
+beforeEach(() => { vi.spyOn(document, "hasFocus").mockReturnValue(true); });
+
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 it.each(["student", "administrator"] as const)("opens /check-in and its navigation for %s without fetching history", role => {
@@ -71,7 +73,7 @@ it("submits the exact string ID and QR once even for synchronous duplicate submi
   expect(request).toHaveBeenCalledExactlyOnceWith("/v1/reservations/9223372036854775807/check-in", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ qrPayload: "room:123" }),
   });
-  expect((screen.getByRole("button", { name: "Checking in…" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "Checking in…" }).getAttribute("aria-disabled")).toBe("true");
   expect(screen.getByRole("status").textContent).toContain("Submitting check-in");
   await act(async () => pending.resolve(result));
   expect((screen.getByRole("button", { name: "Check in" }) as HTMLButtonElement).disabled).toBe(false);
@@ -83,9 +85,12 @@ it.each(["ACTIVE", "COMPLETED", "EXPIRED"] as const)("shows the original timesta
   fill();
   submit();
   await screen.findByText(`Reservation status: ${status}`);
-  const time = screen.getByText(result.checkedInAt);
+  const time = document.querySelector("time")!;
+  expect(time.textContent).toBe(new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "long" }).format(new Date(result.checkedInAt)));
+  expect(time.textContent).not.toBe(result.checkedInAt);
   expect(time.getAttribute("datetime")).toBe(result.checkedInAt);
-  expect(screen.getByRole("status").textContent).toContain(`Check-in recorded for reservation ${result.id}`);
+  expect(screen.getByRole("region", { name: "Check-in result" }).textContent).toContain(`Check-in recorded for reservation ${result.id}`);
+  expect(screen.getByRole("status").textContent).toBe("");
 });
 
 it("announces an API failure and permits manual retry without automatic retries", async () => {
@@ -94,11 +99,11 @@ it("announces an API failure and permits manual retry without automatic retries"
   render(page(authFor(request)));
   fill();
   submit();
-  expect((await screen.findByRole("alert")).textContent).toBe("This QR code identifies a different room.");
+  expect((await screen.findByRole("region", { name: "Check-in error" })).textContent).toBe("This QR code identifies a different room.");
   expect(request).toHaveBeenCalledTimes(1);
   submit();
   await screen.findByText("Reservation status: ACTIVE");
-  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("region", { name: "Check-in error" })).toBeNull();
   expect(request).toHaveBeenCalledTimes(2);
 });
 
@@ -107,7 +112,8 @@ it.each(["0", "01", "9223372036854775808", "1e3", "-1"])("rejects invalid reserv
   render(page(authFor(request)));
   fill(id);
   submit();
-  expect(screen.getByRole("alert").textContent).toContain("Enter a reservation ID");
+  expect(screen.getByText("Enter a reservation ID from 1 to 9223372036854775807.")).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByLabelText("Reservation ID"));
   expect(request).not.toHaveBeenCalled();
 });
 
@@ -123,7 +129,7 @@ it.each(["Reservation ID", "Simulated room QR"])("discards a late success after 
   fireEvent.change(input, { target: { value: original } });
   await act(async () => pending.resolve(result));
   expect(screen.getByRole("status").textContent).toBe("");
-  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("region", { name: "Check-in error" })).toBeNull();
   expect((screen.getByRole("button", { name: "Check in" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
@@ -134,7 +140,7 @@ it("discards a late failure after an input changes", async () => {
   submit();
   fireEvent.change(screen.getByLabelText("Simulated room QR"), { target: { value: "room:456" } });
   await act(async () => pending.reject(new Error("Old request failed")));
-  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("region", { name: "Check-in error" })).toBeNull();
 });
 
 it("clears displayed success when an input changes", async () => {
@@ -161,5 +167,87 @@ it.each(["resolve", "reject"] as const)("ignores a late %s after logout and a ne
   });
   expect((screen.getByLabelText("Reservation ID") as HTMLInputElement).value).toBe("");
   expect(screen.getByRole("status").textContent).toBe("");
+  expect(screen.queryByRole("region", { name: "Check-in error" })).toBeNull();
+});
+
+it.each(["resolve", "reject"] as const)("retains pending button focus and focuses the summary on %s without a duplicate live announcement", async outcome => {
+  const pending = deferred();
+  render(page(authFor(vi.fn().mockReturnValue(pending.promise))));
+  fill();
+  const button = screen.getByRole("button", { name: "Check in" });
+  button.focus();
+  submit();
+  expect(document.activeElement).toBe(button);
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  await act(async () => {
+    if (outcome === "resolve") pending.resolve(result);
+    else pending.reject(new Error("Network unavailable"));
+  });
+  const summary = screen.getByRole("region", { name: outcome === "resolve" ? "Check-in result" : "Check-in error" });
+  expect(document.activeElement).toBe(summary);
+  expect(summary.getAttribute("tabindex")).toBe("-1");
+  expect(summary.hasAttribute("aria-live")).toBe(false);
+  expect(screen.getByRole("status").textContent).toBe("");
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it.each(["resolve", "reject"] as const)("does not steal focus after movement away and back on %s", async outcome => {
+  const pending = deferred();
+  render(page(authFor(vi.fn().mockReturnValue(pending.promise))));
+  fill();
+  const button = screen.getByRole("button", { name: "Check in" });
+  button.focus();
+  submit();
+  screen.getByLabelText("Simulated room QR").focus();
+  button.focus();
+  await act(async () => {
+    if (outcome === "resolve") pending.resolve(result);
+    else pending.reject(new Error("Network unavailable"));
+  });
+  expect(document.activeElement).toBe(button);
+  expect(screen.getByRole("status").textContent).toContain(outcome === "resolve" ? "Check-in recorded" : "Network unavailable");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("does not move focus when the browser loses focus during submission", async () => {
+  const pending = deferred();
+  render(page(authFor(vi.fn().mockReturnValue(pending.promise))));
+  fill();
+  const button = screen.getByRole("button", { name: "Check in" });
+  button.focus();
+  submit();
+  fireEvent(window, new Event("blur"));
+  await act(async () => pending.resolve(result));
+  expect(document.activeElement).toBe(button);
+  expect(screen.getByRole("status").textContent).toContain("Check-in recorded");
+});
+
+it.each(["Reservation ID", "Simulated room QR"])("focuses invalid %s and associates its error without an alert", label => {
+  const request = vi.fn();
+  render(page(authFor(request)));
+  if (label === "Simulated room QR") fill("42", "");
+  submit();
+  const input = screen.getByLabelText(label);
+  expect(document.activeElement).toBe(input);
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(input.getAttribute("aria-describedby")).toContain("check-in-field-error");
+  expect(document.getElementById("check-in-field-error")?.textContent).toContain(label === "Reservation ID" ? "Enter a reservation ID" : "Enter the room QR text");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("");
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("neither focuses nor announces a stale response after an input edit", async () => {
+  const pending = deferred();
+  render(page(authFor(vi.fn().mockReturnValue(pending.promise))));
+  fill();
+  screen.getByRole("button", { name: "Check in" }).focus();
+  submit();
+  const input = screen.getByLabelText("Reservation ID");
+  input.focus();
+  fireEvent.change(input, { target: { value: "42" } });
+  await act(async () => pending.resolve(result));
+  expect(document.activeElement).toBe(input);
+  expect(screen.queryByRole("region", { name: "Check-in result" })).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("");
 });
