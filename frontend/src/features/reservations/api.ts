@@ -27,6 +27,27 @@ export interface ReservationCancelled {
   releasedAt: string;
 }
 
+export interface ReservationCheckedIn {
+  id: string;
+  status: "ACTIVE" | "COMPLETED" | "EXPIRED";
+  checkedInAt: string;
+}
+
+export function checkInReservation(
+  request: ApiRequest,
+  reservationId: string,
+  qrPayload: string,
+): Promise<ReservationCheckedIn> {
+  return request<ReservationCheckedIn>(
+    `/v1/reservations/${encodeURIComponent(reservationId)}/check-in`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ qrPayload }),
+    },
+  );
+}
+
 export function cancelReservation(
   request: ApiRequest,
   reservationId: string,
