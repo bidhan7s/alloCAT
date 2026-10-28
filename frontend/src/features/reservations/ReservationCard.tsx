@@ -37,6 +37,7 @@ export function ReservationCard({ reservation }: { reservation: PersonalReservat
         items: previous.items.map((item) => item.id === result.id ? { ...item, status: result.status } : item),
       } : previous);
     },
+    onSettled: () => client.invalidateQueries({ queryKey: ["personal-reservations", user?.id] }),
   });
 
   useEffect(() => {
@@ -168,10 +169,9 @@ export function ReservationCard({ reservation }: { reservation: PersonalReservat
       >
         {cancellation.isSuccess ? "Reservation cancelled. The reserved time has been released." : ""}
       </p>
-      {cancellation.isError && (
+      {cancellation.isError && reservation.status !== "CANCELLED" && (
         <p role="alert" className="mt-4 rounded-md border border-error bg-error-container p-4 text-primary">
           We couldn't confirm cancellation. {cancellation.error.message}
-          {canCancelReservation(reservation, now) && " Choose Cancel reservation to try again."}
         </p>
       )}
     </article>
