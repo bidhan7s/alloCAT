@@ -56,6 +56,7 @@ export function ReservationCard({ reservation }: { reservation: PersonalReservat
     const currentTime = Date.now();
     setNow(currentTime);
     if (submitting.current || !canCancelReservation(reservation, currentTime) || dialog.current?.open) return;
+    cancellation.reset();
     dialog.current?.showModal();
     keepButton.current?.focus();
   }
@@ -160,9 +161,17 @@ export function ReservationCard({ reservation }: { reservation: PersonalReservat
           </button>
         </div>
       </dialog>
+      <p
+        role="status"
+        aria-atomic="true"
+        className={cancellation.isSuccess ? "mt-4 border-t-4 border-success pt-4 text-success" : "sr-only"}
+      >
+        {cancellation.isSuccess ? "Reservation cancelled. The reserved time has been released." : ""}
+      </p>
       {cancellation.isError && (
         <p role="alert" className="mt-4 rounded-md border border-error bg-error-container p-4 text-primary">
-          Cancellation failed. {cancellation.error.message}
+          We couldn't confirm cancellation. {cancellation.error.message}
+          {canCancelReservation(reservation, now) && " Choose Cancel reservation to try again."}
         </p>
       )}
     </article>
