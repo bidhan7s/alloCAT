@@ -104,7 +104,8 @@ it("cancels once, disables duplicate clicks, and updates only the cancelled card
   let resolve!: (value: { id: string; status: string; cancelledAt: string; releasedAt: string }) => void;
   const request = vi.fn<ApiRequest>()
     .mockResolvedValueOnce({ items: [reservation, { ...reservation, id: "18", status: "ACTIVE" }] })
-    .mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    .mockImplementationOnce(() => new Promise(done => { resolve = done; }))
+    .mockResolvedValueOnce({ items: [{ ...reservation, status: "CANCELLED", resource: { ...reservation.resource!, location: "Updated library" } }, { ...reservation, id: "18", status: "ACTIVE" }] });
   mount(request);
   const button = await screen.findByRole("button", { name: "Cancel reservation for Study room" });
   const feedback = within(button.closest("article")!).getByRole("status");
@@ -128,6 +129,9 @@ it("cancels once, disables duplicate clicks, and updates only the cancelled card
   expect(screen.getAllByText("Reservation cancelled. The reserved time has been released.")).toHaveLength(1);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByText("Checked in")).toBeTruthy();
+  expect(screen.getByText("Room · Updated library")).toBeTruthy();
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenLastCalledWith("/v1/reservations", expect.objectContaining({ signal: expect.any(AbortSignal) }));
   expect(screen.queryByRole("button", { name: /Cancel reservation/ })).toBeNull();
 });
 
@@ -135,12 +139,13 @@ it("keeps the confirmed reservation and offers another attempt after cancellatio
   const user = userEvent.setup();
   const request = vi.fn<ApiRequest>()
     .mockResolvedValueOnce({ items: [reservation] })
-    .mockRejectedValueOnce(new Error("Please try again."));
+    .mockRejectedValueOnce(new Error("Please try again."))
+    .mockResolvedValueOnce({ items: [reservation] });
   mount(request);
   await user.click(await screen.findByRole("button", { name: "Cancel reservation for Study room" }));
   await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel reservation" }));
   expect((await screen.findByRole("alert")).textContent).toContain("We couldn't confirm cancellation. Please try again.");
-  expect(screen.getByRole("alert").textContent).toContain("Choose Cancel reservation to try again.");
+  expect(screen.queryByText(/Choose Cancel reservation to try again/)).toBeNull();
   expect(screen.queryByText("Reservation cancelled. The reserved time has been released.")).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByText("Confirmed")).toBeTruthy();
@@ -148,10 +153,10 @@ it("keeps the confirmed reservation and offers another attempt after cancellatio
   await user.click(screen.getByRole("button", { name: "Cancel reservation for Study room" }));
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByRole("dialog")).toBeTruthy();
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledTimes(3);
   await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Keep reservation" }));
   expect(screen.getByText("Confirmed")).toBeTruthy();
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledTimes(3);
 });
 
 it.each(["network", 500, 503] as const)("keeps the real session signed in after a %s cancellation failure and allows a successful retry", async failure => {
@@ -164,7 +169,10 @@ it.each(["network", 500, 503] as const)("keeps the real session signed in after 
     .mockResolvedValueOnce(json({ items: [reservation] }));
   if (failure === "network") fetchMock.mockRejectedValueOnce(new TypeError("offline"));
   else fetchMock.mockResolvedValueOnce(json({ detail: { code: "SERVICE_UNAVAILABLE", message: "Please try again." } }, failure));
-  fetchMock.mockResolvedValueOnce(json({ id: "17", status: "CANCELLED", cancelledAt: new Date().toISOString(), releasedAt: new Date().toISOString() }));
+  fetchMock
+    .mockResolvedValueOnce(json({ items: [reservation] }))
+    .mockResolvedValueOnce(json({ id: "17", status: "CANCELLED", cancelledAt: new Date().toISOString(), releasedAt: new Date().toISOString() }))
+    .mockResolvedValueOnce(json({ items: [{ ...reservation, status: "CANCELLED" }] }));
   vi.stubGlobal("fetch", fetchMock);
   render(<MemoryRouter initialEntries={["/my-reservations"]}><AuthProvider><App /></AuthProvider></MemoryRouter>);
   const user = userEvent.setup();
@@ -180,12 +188,64 @@ it.each(["network", 500, 503] as const)("keeps the real session signed in after 
   expect(screen.queryByText("Reservation cancelled. The reserved time has been released.")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Cancel reservation for Study room" }));
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(fetchMock).toHaveBeenCalledTimes(4);
+  expect(fetchMock).toHaveBeenCalledTimes(5);
   await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel reservation" }));
   await screen.findByText("Reservation cancelled. The reserved time has been released.");
   expect(screen.getByText("Cancelled")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
-  expect(fetchMock).toHaveBeenCalledTimes(5);
+  expect(fetchMock).toHaveBeenCalledTimes(7);
+});
+
+it.each(["success", "error"] as const)("uses the existing page warning and GET-only Retry when refreshing after cancellation %s fails", async outcome => {
+  const user = userEvent.setup();
+  const request = vi.fn<ApiRequest>().mockResolvedValueOnce({ items: [reservation] });
+  if (outcome === "success") request.mockResolvedValueOnce({ id: "17", status: "CANCELLED", cancelledAt: new Date().toISOString(), releasedAt: new Date().toISOString() });
+  else request.mockRejectedValueOnce(new Error("Connection lost."));
+  request
+    .mockRejectedValueOnce(new Error("List service unavailable."))
+    .mockResolvedValueOnce({ items: [{ ...reservation, status: "CANCELLED" }] });
+  mount(request);
+  await user.click(await screen.findByRole("button", { name: "Cancel reservation for Study room" }));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel reservation" }));
+  await screen.findByText(/The information below may be out of date/);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.getByRole("heading", { name: "Study room" })).toBeTruthy();
+  expect(screen.getByText(outcome === "success" ? "Cancelled" : "Confirmed")).toBeTruthy();
+  if (outcome === "success") {
+    expect(screen.getByText("Reservation cancelled. The reserved time has been released.")).toBeTruthy();
+    expect(screen.queryByText(/We couldn't confirm cancellation/)).toBeNull();
+  } else {
+    expect(screen.getByText(/We couldn't confirm cancellation/)).toBeTruthy();
+    expect(screen.queryByText("Reservation cancelled. The reserved time has been released.")).toBeNull();
+  }
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await screen.findByText("Cancelled");
+  await waitFor(() => expect(screen.queryByText(/The information below may be out of date/)).toBeNull());
+  expect(screen.queryByText(/We couldn't confirm cancellation/)).toBeNull();
+  expect(request.mock.calls.map(([path]) => path)).toEqual([
+    "/v1/reservations", "/v1/reservations/17/cancel", "/v1/reservations", "/v1/reservations",
+  ]);
+  expect(request).toHaveBeenLastCalledWith("/v1/reservations", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+});
+
+it("discovers a server-side cancellation by refreshing after the cancellation response is lost", async () => {
+  const user = userEvent.setup();
+  const request = vi.fn<ApiRequest>()
+    .mockResolvedValueOnce({ items: [reservation] })
+    .mockRejectedValueOnce(new Error("Connection lost."))
+    .mockResolvedValueOnce({ items: [{ ...reservation, status: "CANCELLED" }] });
+  mount(request);
+  await user.click(await screen.findByRole("button", { name: "Cancel reservation for Study room" }));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel reservation" }));
+  await screen.findByText("Cancelled");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.queryByText("Confirmed")).toBeNull();
+  expect(screen.queryByText(/We couldn't confirm cancellation/)).toBeNull();
+  expect(screen.queryByRole("button", { name: /Cancel reservation/ })).toBeNull();
+  expect(screen.queryByText(/The information below may be out of date/)).toBeNull();
+  expect(request.mock.calls.map(([path]) => path)).toEqual([
+    "/v1/reservations", "/v1/reservations/17/cancel", "/v1/reservations",
+  ]);
 });
 
 it("shows the reservation details and keeps the reservation without sending cancellation", async () => {
@@ -215,14 +275,15 @@ it("confirms only the chosen reservation when multiple cards are shown", async (
   const user = userEvent.setup();
   const request = vi.fn<ApiRequest>()
     .mockResolvedValueOnce({ items: [reservation, { ...reservation, id: "18", resourceId: "4", resource: null }] })
-    .mockResolvedValueOnce({ id: "18", status: "CANCELLED", cancelledAt: new Date().toISOString(), releasedAt: new Date().toISOString() });
+    .mockResolvedValueOnce({ id: "18", status: "CANCELLED", cancelledAt: new Date().toISOString(), releasedAt: new Date().toISOString() })
+    .mockResolvedValueOnce({ items: [reservation, { ...reservation, id: "18", resourceId: "4", resource: null, status: "CANCELLED" }] });
   mount(request);
   await user.click(await screen.findByRole("button", { name: "Cancel reservation for Resource 4" }));
   const dialog = screen.getByRole("dialog", { name: "Cancel this reservation?" });
   expect(dialog.textContent).toContain("Resource 4");
   await user.click(within(dialog).getByRole("button", { name: "Cancel reservation" }));
   await screen.findByText("Cancelled");
-  expect(request).toHaveBeenLastCalledWith("/v1/reservations/18/cancel", { method: "POST" });
+  expect(request).toHaveBeenNthCalledWith(2, "/v1/reservations/18/cancel", { method: "POST" });
   expect(screen.getByRole("button", { name: "Cancel reservation for Study room" })).toBeTruthy();
 });
 
