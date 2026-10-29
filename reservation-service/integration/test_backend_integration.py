@@ -159,9 +159,39 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
 
     def test_worker_releases_overdue_room_booking(self):
         room = self.create_resource()
-        booking = self.book(self.booking_body(room))
+        body = self.booking_body(room)
+        start = datetime.fromisoformat(body["startTime"]).replace(
+            minute=datetime.fromisoformat(body["startTime"]).minute // 15 * 15,
+            second=0,
+            microsecond=0,
+        )
+        body = {
+            **body,
+            "startTime": start.isoformat(),
+            "endTime": (start + timedelta(hours=1)).isoformat(),
+        }
+        booking = self.book(body)
         self.assertEqual(booking.status_code, 201, booking.text)
         reservation_id = int(booking.json()["id"])
+
+        def catalog_availability():
+            response = self.backend.get(
+                "/api/v1/resources/availability",
+                headers=self.accounts["student"]["headers"],
+                params={
+                    "category": room["category"],
+                    "startTime": body["startTime"],
+                    "endTime": body["endTime"],
+                    "availableOnly": "false",
+                },
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            return next(
+                item for item in response.json()["items"]
+                if item["id"] == room["id"]
+            )["isAvailable"]
+
+        self.assertFalse(catalog_availability())
 
         with self.reservation_db.begin() as connection:
             connection.execute(
@@ -197,6 +227,23 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
         self.assertIsNotNone(row.no_show_at)
         self.assertEqual(row.released_at, row.no_show_at)
         self.assertEqual(row.allocation_released_at, row.released_at)
+        self.assertTrue(catalog_availability())
+
+        rebooking = self.book(body, "other")
+        self.assertEqual(rebooking.status_code, 201, rebooking.text)
+
+        history = self.history()
+        self.assertEqual(history.status_code, 200, history.text)
+        item = next(
+            item for item in history.json()["items"]
+            if item["id"] == booking.json()["id"]
+        )
+        self.assertEqual(item["status"], "NO_SHOW")
+        self.assertEqual(item["resource"], {
+            key: room[key] for key in ("id", "name", "kind", "location")
+        })
+        self.assertEqual(datetime.fromisoformat(item["startTime"]), datetime.fromisoformat(body["startTime"]))
+        self.assertEqual(datetime.fromisoformat(item["endTime"]), datetime.fromisoformat(body["endTime"]))
 
     def test_resource_changes_and_deletion_are_visible_without_copying_data(self):
         resource = self.create_resource()

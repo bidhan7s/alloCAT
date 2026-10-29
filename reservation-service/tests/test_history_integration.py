@@ -114,6 +114,24 @@ class HistoryIntegrationTests(unittest.TestCase):
         self.assertTrue(self.clients[0].is_closed)
         self.assert_read_only()
 
+    def test_student_history_includes_no_show_reservation_with_room_details(self):
+        reservation = self.reservation()
+        reservation.status = "NO_SHOW"
+        self.rows = [reservation]
+
+        response = self.get()
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"items": [{
+            "id": "42",
+            "resourceId": "12",
+            "resource": self.summary,
+            "startTime": "2030-01-06T09:00:00Z",
+            "endTime": "2030-01-06T10:00:00Z",
+            "status": "NO_SHOW",
+        }]})
+        self.assert_read_only()
+
     def test_empty_history_does_not_call_resource_api(self):
         self.resource_response = httpx.Response(500)
         response = self.get()

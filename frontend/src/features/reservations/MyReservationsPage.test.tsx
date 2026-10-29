@@ -7,6 +7,7 @@ import App from "../../App";
 import { AuthContext, type AuthState } from "../auth/context";
 import { AuthProvider } from "../auth/AuthProvider";
 import type { PersonalReservation } from "./api";
+import { formatTimeRange } from "./format";
 import { MyReservationsPage } from "./MyReservationsPage";
 
 const reservation: PersonalReservation = {
@@ -97,6 +98,20 @@ it("retries a failed load and displays a reservation with missing resource detai
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await screen.findByRole("heading", { name: "Resource 3" });
   expect(screen.getByText("Resource details are unavailable.")).toBeTruthy();
+});
+
+it("shows a no-show reservation without a cancel button", async () => {
+  const noShowReservation = { ...reservation, status: "NO_SHOW" };
+  const request = vi.fn<ApiRequest>().mockResolvedValueOnce({ items: [noShowReservation] });
+  mount(request);
+
+  const card = (await screen.findByRole("heading", { name: "Study room" })).closest("article");
+  expect(card).toBeTruthy();
+  expect(within(card!).getByText("No-show")).toBeTruthy();
+  expect(within(card!).getByRole("time").textContent).toBe(
+    formatTimeRange(noShowReservation.startTime, noShowReservation.endTime),
+  );
+  expect(within(card!).queryByRole("button", { name: /Cancel reservation/ })).toBeNull();
 });
 
 it("cancels once, disables duplicate clicks, and updates only the cancelled card", async () => {
