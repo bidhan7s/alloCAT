@@ -229,6 +229,9 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
         self.assertEqual(row.allocation_released_at, row.released_at)
         self.assertTrue(catalog_availability())
 
+        rebooking = self.book(body, "other")
+        self.assertEqual(rebooking.status_code, 201, rebooking.text)
+
         history = self.history()
         self.assertEqual(history.status_code, 200, history.text)
         item = next(
