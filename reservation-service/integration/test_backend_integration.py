@@ -159,7 +159,8 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
 
     def test_worker_releases_overdue_room_booking(self):
         room = self.create_resource()
-        booking = self.book(self.booking_body(room))
+        body = self.booking_body(room)
+        booking = self.book(body)
         self.assertEqual(booking.status_code, 201, booking.text)
         reservation_id = int(booking.json()["id"])
 
@@ -197,6 +198,19 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
         self.assertIsNotNone(row.no_show_at)
         self.assertEqual(row.released_at, row.no_show_at)
         self.assertEqual(row.allocation_released_at, row.released_at)
+
+        history = self.history()
+        self.assertEqual(history.status_code, 200, history.text)
+        item = next(
+            item for item in history.json()["items"]
+            if item["id"] == booking.json()["id"]
+        )
+        self.assertEqual(item["status"], "NO_SHOW")
+        self.assertEqual(item["resource"], {
+            key: room[key] for key in ("id", "name", "kind", "location")
+        })
+        self.assertEqual(datetime.fromisoformat(item["startTime"]), datetime.fromisoformat(body["startTime"]))
+        self.assertEqual(datetime.fromisoformat(item["endTime"]), datetime.fromisoformat(body["endTime"]))
 
     def test_resource_changes_and_deletion_are_visible_without_copying_data(self):
         resource = self.create_resource()
