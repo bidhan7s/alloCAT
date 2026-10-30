@@ -2011,6 +2011,55 @@ class BookingServiceTests(unittest.TestCase):
         self.assertEqual(reservation.released_at, deadline)
         self.assertEqual(allocation.released_at, deadline)
 
+    def test_run_no_show_pass_releases_at_saved_deadline_boundary(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.worker import run_no_show_pass
+
+        session_factory = lambda: Session(self.engine)
+        self.assertEqual(
+            run_no_show_pass(
+                deadline - timedelta(microseconds=1), session_factory,
+            ),
+            0,
+        )
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertIsNone(reservation.no_show_at)
+        self.assertIsNone(reservation.released_at)
+        self.assertIsNone(allocation.released_at)
+
+        self.assertEqual(run_no_show_pass(deadline, session_factory), 1)
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.no_show_at, deadline)
+        self.assertEqual(reservation.released_at, deadline)
+        self.assertEqual(allocation.released_at, deadline)
+
     def test_worker_restart_processes_booking_missed_while_stopped(self):
         first = self._book()
         first_id = int(first["id"])
