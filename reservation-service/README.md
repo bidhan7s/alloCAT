@@ -118,6 +118,13 @@ not fall back to legacy booking storage. Keep `VITE_API_BASE_URL=/api` to use th
 proxy. Vite routing serves the local development stack; a production web server
 must implement equivalent rules.
 
+With `CATALOG_AVAILABILITY_SOURCE=reservation_service`, authenticated booking
+requests sent directly to the old backend return `409 RESERVATION_SERVICE_REQUIRED`
+without creating legacy reservations or allocations. Clients must use the routed
+application endpoint. This guard uses the same setting as catalog reads; it does
+not forward requests or fall back if Reservation is unavailable. The default
+`backend` mode continues to accept legacy bookings.
+
 Native frontend development uses the targets in `frontend/.env.example`. When
 running outside Compose, coordinate its routing setting with the backend's
 `CATALOG_AVAILABILITY_SOURCE` and `RESERVATION_API_URL` settings yourself.
