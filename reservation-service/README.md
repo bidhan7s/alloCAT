@@ -32,8 +32,8 @@ The settings are read when the process starts; restart after changing them.
 
 | Setting | Purpose |
 | --- | --- |
-| `DATABASE_URL` | Dedicated Reservation-service PostgreSQL database using `postgresql+psycopg`. |
-| `BACKEND_API_URL` | Backend origin, such as `http://localhost:8000`; omit `/api/v1`. |
+| `DATABASE_URL` | Dedicated Reservation-service database using `postgresql+psycopg`, one URL host, and a database name. Connection query options such as `sslmode` are allowed; fragments are rejected. |
+| `BACKEND_API_URL` | HTTP(S) backend origin, such as `http://localhost:8000`; a trailing `/` is allowed. Paths such as `/api/v1`, query strings, fragments, and credentials are rejected at startup. |
 | `BACKEND_TIMEOUT_SECONDS` | HTTP operation timeout; default `2`, greater than zero and at most `30`. |
 | `RESERVATION_MAX_DURATION_MINUTES` | Maximum booking duration; default `120`, minimum `15`. |
 | `RESERVATION_ADVANCE_DAYS` | Maximum advance booking window; default `7`. |
