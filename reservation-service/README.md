@@ -64,6 +64,16 @@ bookings or perform a production cutover. The backend remains on port `8000`,
 Waitlist normally uses `8001`, and this example uses `8002` for reservations.
 The Reservation service's `/docs` page exposes its reservation endpoints.
 
+Health endpoints require no authentication:
+
+- `GET /health/live` returns `200 {"status":"ok"}` without accessing the database.
+- `GET /health/ready` runs `SELECT 1` against the Reservation database and returns
+  `200 {"status":"ok","database":"ok"}`. Database failures return
+  `503 DATABASE_NOT_READY` with `retryable: true` and `Retry-After: 5`.
+
+Readiness checks database connectivity, not migration completion or backend API
+availability. Compose startup ordering is separate work under SCRUM-73.
+
 ## Endpoint behavior
 
 | Request | Result |
