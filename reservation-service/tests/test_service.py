@@ -2011,6 +2011,103 @@ class BookingServiceTests(unittest.TestCase):
         self.assertEqual(reservation.released_at, deadline)
         self.assertEqual(allocation.released_at, deadline)
 
+    def test_run_no_show_pass_releases_at_saved_deadline_boundary(self):
+        result = self._book()
+        reservation_id = int(result["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.worker import run_no_show_pass
+
+        session_factory = lambda: Session(self.engine)
+        self.assertEqual(
+            run_no_show_pass(
+                deadline - timedelta(microseconds=1), session_factory,
+            ),
+            0,
+        )
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertIsNone(reservation.no_show_at)
+        self.assertIsNone(reservation.released_at)
+        self.assertIsNone(allocation.released_at)
+
+        self.assertEqual(run_no_show_pass(deadline, session_factory), 1)
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(reservation.no_show_at, deadline)
+        self.assertEqual(reservation.released_at, deadline)
+        self.assertEqual(allocation.released_at, deadline)
+
+    def test_run_no_show_pass_skips_equipment_booking(self):
+        room_booking = self._book()
+        self.lookup.return_value = self.service.BookingResource(
+            id=2,
+            status="ACTIVE",
+            kind="EQUIPMENT",
+        )
+        equipment_booking = self._book(resource_id=2)
+
+        with self.engine.connect() as connection:
+            room_deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": int(room_booking["id"])})
+
+        from app.worker import run_no_show_pass
+
+        as_of = room_deadline + timedelta(microseconds=1)
+        changed = run_no_show_pass(as_of, lambda: Session(self.engine))
+
+        self.assertEqual(changed, 1)
+
+        with self.engine.connect() as connection:
+            room_reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": int(room_booking["id"])}).one()
+            room_allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": int(room_booking["id"])}).one()
+            equipment_reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": int(equipment_booking["id"])}).one()
+            equipment_allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": int(equipment_booking["id"])}).one()
+
+        self.assertEqual(room_reservation.status, "NO_SHOW")
+        self.assertEqual(room_reservation.no_show_at, as_of)
+        self.assertEqual(room_reservation.released_at, as_of)
+        self.assertEqual(room_allocation.released_at, as_of)
+        self.assertEqual(equipment_reservation.status, "CONFIRMED")
+        self.assertIsNone(equipment_reservation.no_show_at)
+        self.assertIsNone(equipment_reservation.released_at)
+        self.assertIsNone(equipment_allocation.released_at)
+
     def test_worker_restart_processes_booking_missed_while_stopped(self):
         first = self._book()
         first_id = int(first["id"])
@@ -2520,6 +2617,61 @@ class BookingServiceTests(unittest.TestCase):
                 )],
                 [reservation_id],
             )
+
+    def test_no_show_pass_is_idempotent_after_saved_deadline(self):
+        booking = self._book()
+        reservation_id = int(booking["id"])
+
+        with self.engine.connect() as connection:
+            deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        from app.worker import run_no_show_pass
+
+        session_factory = lambda: Session(self.engine)
+        self.assertEqual(run_no_show_pass(deadline, session_factory), 1)
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        original_reservation_timestamps = (
+            reservation.no_show_at,
+            reservation.released_at,
+        )
+        original_allocation_released_at = allocation.released_at
+        self.assertEqual(original_reservation_timestamps, (deadline, deadline))
+        self.assertEqual(original_allocation_released_at, deadline)
+
+        self.assertEqual(
+            run_no_show_pass(deadline + timedelta(minutes=1), session_factory),
+            0,
+        )
+
+        with self.engine.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": reservation_id}).one()
+
+        self.assertEqual(
+            (reservation.no_show_at, reservation.released_at),
+            original_reservation_timestamps,
+        )
+        self.assertEqual(
+            allocation.released_at, original_allocation_released_at,
+        )
 
     def test_overdue_checkin_query_excludes_active_reservation(self):
         result = self._book()
