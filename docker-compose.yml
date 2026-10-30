@@ -106,6 +106,7 @@ services:
       RESERVATION_ROUTING_SOURCE: ${RESERVATION_ROUTING_SOURCE:-backend}
       BACKEND_PROXY_TARGET: http://backend:8000
       RESERVATION_PROXY_TARGET: http://reservation:8000
+      WAITLIST_PROXY_TARGET: http://waitlist:8001
     volumes: [./frontend:/app, frontend_node_modules:/app/node_modules]
     ports: ["${FRONTEND_PORT:-5173}:5173"]
     depends_on:
