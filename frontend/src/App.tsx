@@ -10,6 +10,7 @@ import { ReservationPage } from "./features/reservations/ReservationPage";
 import { BrowseCatalogPage } from "./features/resources/BrowseCatalogPage";
 import { BrowseDetailPage } from "./features/resources/BrowseDetailPage";
 import { BrowseLayout } from "./features/resources/BrowseLayout";
+import { MyWaitlistsPage } from "./features/waitlists/MyWaitlistsPage";
 
 export default function App() {
   const { user } = useAuth();
@@ -28,6 +29,7 @@ export default function App() {
         </Route>
         <Route element={<RequireAccess roles={["student"]} />}>
           <Route path="/my-reservations" element={<MyReservationsPage />} />
+          <Route path="/my-waitlists" element={<MyWaitlistsPage />} />
         </Route>
         <Route path="/forbidden" element={<section className="welcome-card mx-auto max-w-2xl" aria-labelledby="access-title">
           <h1 id="access-title">No access</h1><p className="page-purpose">You don't have access to this page.</p>

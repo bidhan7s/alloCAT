@@ -4,11 +4,12 @@ import { ApiError } from "../auth/api";
 import { useAuth } from "../auth/context";
 import { categoryLabel, featureLabel } from "./options";
 import type { BrowseResource } from "./browseTypes";
+import { waitlistLink } from "../waitlists/api";
 
 export function BrowseDetailPage() {
   const { resourceId = "" } = useParams();
   const [params] = useSearchParams();
-  const { request } = useAuth();
+  const { request, user } = useAuth();
   const validId = /^[1-9]\d{0,18}$/.test(resourceId) && BigInt(resourceId) <= 9223372036854775807n;
   const query = useQuery({
     queryKey: ["resource", resourceId],
@@ -39,6 +40,11 @@ export function BrowseDetailPage() {
             <Link className="button secondary-button" to={`/reserve?${new URLSearchParams({ resourceId: resource.id, name: resource.name })}`}>{resource.kind === "ROOM" ? "Reserve Room" : "Reserve Equipment"}</Link></> :
             <><p>Booking is currently unavailable for this resource.</p><button className="button secondary-button" disabled>{resource.kind === "ROOM" ? "Reserve Room" : "Reserve Equipment"}</button></>}
         </div>
+        {bookable && user?.role === "student" && <div className="mt-6 space-y-3 border-t border-on-surface/20 pt-6">
+          <h2>Need a time that is already taken?</h2>
+          <p>Join the waitlist for your requested time. Joining does not reserve this resource.</p>
+          <Link className="button secondary-button" to={waitlistLink(resource.id, resource.name, params.get("startTime") ?? undefined, params.get("endTime") ?? undefined)}>Join waitlist</Link>
+        </div>}
       </article>}
   </section>;
 }
