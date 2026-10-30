@@ -457,6 +457,16 @@ class BookingServiceTests(unittest.TestCase):
         with Session(self.engine) as session:
             def fail_commit():
                 session.flush()
+                pending = session.execute(text(
+                    "SELECT r.status, r.cancelled_at, r.released_at, "
+                    "a.released_at AS allocation_released_at "
+                    "FROM reservations r JOIN resource_allocations a "
+                    "ON a.reservation_id = r.id WHERE r.id = :id"
+                ), {"id": int(booking["id"])}).mappings().one()
+                self.assertEqual(dict(pending), {
+                    "status": "CANCELLED", "cancelled_at": NOW,
+                    "released_at": NOW, "allocation_released_at": NOW,
+                })
                 raise RuntimeError("Simulated failure before commit")
 
             with patch.object(session, "commit", side_effect=fail_commit):
@@ -464,7 +474,14 @@ class BookingServiceTests(unittest.TestCase):
                     self.service.cancel_reservation(session, 7, int(booking["id"]))
             self.assertFalse(session.in_transaction())
         self.assertEqual(self._cancellation_snapshot(booking["id"]), before)
+        retry_time = NOW + timedelta(minutes=1)
+        self.service.datetime.now.return_value = retry_time
         self.assertEqual(self._cancel(booking["id"])["status"], "CANCELLED")
+        reservation, allocation = self._cancellation_snapshot(booking["id"])
+        self.assertEqual(reservation["status"], "CANCELLED")
+        self.assertEqual(reservation["cancelled_at"], retry_time)
+        self.assertEqual(reservation["released_at"], retry_time)
+        self.assertEqual(allocation["released_at"], retry_time)
 
     def test_cancellation_makes_slot_available_for_another_student(self):
         booking = self._book()
