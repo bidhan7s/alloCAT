@@ -239,13 +239,33 @@ The live run used the repository's actual backend and production Reservation
 Dockerfiles, real backend-issued tokens, and separate PostgreSQL 16 databases.
 No development data was used or changed.
 
+### Browser booking smoke check
+
+With Docker Desktop, Node.js/npm, and Chrome installed, run these from the root.
+This uses a separate project, temporary databases, and a localhost-only frontend
+port (`5183`); normal application routing and records are unchanged.
+
+```powershell
+docker compose -p allocat-reservation-browser -f reservation-service/compose.integration.yml -f reservation-service/compose.browser.yml up --build -d --wait frontend-proxy
+npx --yes --package @playwright/cli playwright-cli -s=allocat-reservation-browser open http://127.0.0.1:5183/login --browser chrome
+npx --yes --package @playwright/cli playwright-cli -s=allocat-reservation-browser run-code --filename reservation-service/browser/booking-flow.js
+npx --yes --package @playwright/cli playwright-cli -s=allocat-reservation-browser close
+docker compose -p allocat-reservation-browser -f reservation-service/compose.integration.yml -f reservation-service/compose.browser.yml down
+```
+
+The check uses fictional seeded student credentials and browser controls to sign
+in, open a room, book tomorrow from 14:00 to 15:00 in browser-local time, verify
+confirmation/history, and cancel. Expect `result: "PASS"`; screenshots are saved
+under ignored `output/playwright/`. Run the close/down commands even if it fails.
+The HTTP integration suite separately verifies catalog availability and storage.
+
 ## Remaining extraction work
 
 The root application supports coordinated opt-in Reservation routing; the default
 still uses backend booking storage. SCRUM-72 covers availability APIs and catalog integration;
 its [batch availability contract](../specs/scrum-72-batch-availability.md) defines
 the planned endpoint, authentication, batching, pagination, and failure behavior.
-SCRUM-73 still needs browser verification of the student booking flow; SCRUM-74
+The browser smoke check covers SCRUM-73's student booking flow; SCRUM-74
 covers final extraction/cutover verification. The isolated test stack does not
 migrate development records or enable cutover in the normal application.
 The existing Bitbucket pipeline does not yet run these Reservation-service suites.
