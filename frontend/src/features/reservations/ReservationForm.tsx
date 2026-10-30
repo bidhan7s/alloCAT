@@ -1,7 +1,10 @@
 import { useMemo, useRef, useState } from "react";
 import type { FormEvent, Ref } from "react";
+import { Link } from "react-router-dom";
 
 import { ApiError } from "../../api";
+import { useAuth } from "../auth/context";
+import { waitlistLink } from "../waitlists/api";
 import type { ReservationCreated } from "./api";
 import { createReservation } from "./api";
 import { formatTimeRange } from "./format";
@@ -75,6 +78,7 @@ interface FormFailure {
   retryable?: boolean;
   takenStart?: string;
   takenEnd?: string;
+  waitlistUrl?: string;
 }
 
 interface ReservationFormProps {
@@ -87,6 +91,7 @@ interface ReservationFormProps {
 const TIME_FIELDS = ["date", "startTime", "endTime"] as const;
 
 export function ReservationForm({ resourceId, resourceName, onReserved, focusOnMount }: ReservationFormProps) {
+  const { user } = useAuth();
   const [selection, setSelection] = useState<TimeSelection>({
     date: "",
     startTime: "",
@@ -195,6 +200,9 @@ export function ReservationForm({ resourceId, resourceName, onReserved, focusOnM
             takenStart:
               error.code === "RESERVATION_CONFLICT" ? conflictingStart : undefined,
             takenEnd: error.code === "RESERVATION_CONFLICT" ? conflictingEnd : undefined,
+            waitlistUrl: error.code === "RESERVATION_CONFLICT" && user?.role === "student"
+              ? waitlistLink(String(resourceId), resourceName, range.start.toISOString(), range.end.toISOString())
+              : undefined,
           });
         }
       } else {
@@ -228,6 +236,7 @@ export function ReservationForm({ resourceId, resourceName, onReserved, focusOnM
               </time>
             </p>
           ) : null}
+          {failure.waitlistUrl && <Link className="mt-3 inline-block font-semibold" to={failure.waitlistUrl}>Join waitlist for this time</Link>}
         </div>
       ) : null}
 
