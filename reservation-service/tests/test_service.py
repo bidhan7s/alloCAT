@@ -1342,6 +1342,116 @@ class BookingServiceTests(unittest.TestCase):
 
                 self.lookup.assert_not_called()
 
+    def test_checkin_missing_room_deadline_returns_internal_error_without_changes(self):
+        booking = self._book()
+        with self.engine.begin() as connection:
+            connection.execute(text(
+                "UPDATE reservations SET checkin_deadline = NULL WHERE id = :id"
+            ), {"id": int(booking["id"])})
+        self.lookup.reset_mock()
+        self.service.datetime.now.return_value = START
+
+        error = self._assert_checkin_rejected(booking["id"], 500, "INTERNAL_ERROR")
+
+        self.assertEqual(error.detail, {
+            "code": "INTERNAL_ERROR",
+            "message": "Something went wrong. Please try again.",
+            "fieldErrors": [],
+        })
+        self.lookup.assert_called_once_with(1)
+
+    def test_checkin_broken_allocation_returns_internal_error_and_rolls_back(self):
+        booking = self._book()
+        before = self._checkin_rejection_snapshot()
+        self.service.datetime.now.return_value = START
+        for statement in (
+            "DELETE FROM resource_allocations WHERE reservation_id = :id",
+            "UPDATE resource_allocations SET released_at = :now WHERE reservation_id = :id",
+        ):
+            with self.subTest(statement=statement):
+                parameters = {"id": int(booking["id"]), "now": START}
+                # Neither invalid allocation fixture can be committed. Prove
+                # the production deferred constraint rejects it, then exercise
+                # check-in against the permitted intermediate transaction state.
+                with Session(self.engine) as session:
+                    session.execute(text(statement), parameters)
+                    with self.assertRaises(IntegrityError) as invalid_commit:
+                        session.commit()
+                    self.assertEqual(invalid_commit.exception.orig.sqlstate, "23514")
+                    self.assertEqual(
+                        invalid_commit.exception.orig.diag.constraint_name,
+                        "ck_reservations_allocation_state",
+                    )
+                    session.rollback()
+                self.assertEqual(self._checkin_rejection_snapshot(), before)
+                self.lookup.reset_mock()
+
+                with Session(self.engine) as session:
+                    session.execute(text(statement), parameters)
+                    with self.assertRaises(HTTPException) as caught:
+                        self.service.check_in_reservation(
+                            session, 7, int(booking["id"]), "room:1",
+                            get_resource=self.lookup,
+                        )
+                    self.assertFalse(session.in_transaction())
+
+                self.assertEqual(self._checkin_rejection_snapshot(), before)
+                self.assertEqual(caught.exception.status_code, 500)
+                self.assertEqual(caught.exception.detail, {
+                    "code": "INTERNAL_ERROR",
+                    "message": "Something went wrong. Please try again.",
+                    "fieldErrors": [],
+                })
+                self.lookup.assert_called_once_with(1)
+
+    def test_checkin_inconsistent_stored_repeat_states_return_internal_error_without_changes(self):
+        for index, status in enumerate(("CONFIRMED", "AWAITING_CHECKIN", "CANCELLED", "NO_SHOW")):
+            with self.subTest(status=status):
+                self.service.datetime.now.return_value = NOW
+                start = START + timedelta(hours=index)
+                booking = self._book(start=start, end=start + timedelta(hours=1))
+                accepted_time = start + timedelta(minutes=1)
+                self.service.datetime.now.return_value = accepted_time
+                with Session(self.engine) as session:
+                    self.service.check_in_reservation(
+                        session, 7, int(booking["id"]), "room:1",
+                        get_resource=self.lookup,
+                    )
+
+                # These inconsistent historical pairings are allowed by the
+                # schema. Keep lifecycle timestamps and allocation release
+                # consistent so every production constraint remains enabled.
+                terminal = status in ("CANCELLED", "NO_SHOW")
+                with self.engine.begin() as connection:
+                    connection.execute(text(
+                        "UPDATE reservations SET status = :status, "
+                        "cancelled_at = :cancelled_at, no_show_at = :no_show_at, "
+                        "released_at = :released_at WHERE id = :id"
+                    ), {
+                        "id": int(booking["id"]), "status": status,
+                        "cancelled_at": start - timedelta(minutes=1) if status == "CANCELLED" else None,
+                        "no_show_at": start + timedelta(minutes=15) if status == "NO_SHOW" else None,
+                        "released_at": start + timedelta(minutes=15) if terminal else None,
+                    })
+                    if terminal:
+                        connection.execute(text(
+                            "UPDATE resource_allocations SET released_at = :now "
+                            "WHERE reservation_id = :id"
+                        ), {"id": int(booking["id"]), "now": start + timedelta(minutes=15)})
+                    self.assertEqual(connection.scalar(text(
+                        "SELECT checked_in_at FROM check_ins WHERE reservation_id = :id"
+                    ), {"id": int(booking["id"])}), accepted_time)
+                self.lookup.reset_mock()
+
+                error = self._assert_checkin_rejected(booking["id"], 500, "INTERNAL_ERROR")
+
+                self.assertEqual(error.detail, {
+                    "code": "INTERNAL_ERROR",
+                    "message": "Something went wrong. Please try again.",
+                    "fieldErrors": [],
+                })
+                self.lookup.assert_not_called()
+
     def _successful_room_checkin(self, *, status="ACTIVE"):
         booking = self._book()
         original_time = START + timedelta(minutes=1, microseconds=123456)
