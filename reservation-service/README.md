@@ -96,8 +96,31 @@ can run again during a later Compose startup without rebuilding existing tables.
 gate Compose startup; they do not automatically stop dependents after an outage.
 
 Backend migration and demo-seed commands in the root README are still required.
-This starts the Reservation service but does not copy existing booking records,
-switch catalog availability, or change frontend routing.
+This starts the Reservation service but does not copy existing booking records.
+
+### Frontend routing and coordinated cutover
+
+Root Compose uses `RESERVATION_ROUTING_SOURCE` for both frontend routing and the
+backend's `CATALOG_AVAILABILITY_SOURCE`. The default `backend` preserves existing
+booking storage. For a fresh isolated stack, or after existing booking data is
+migrated under SCRUM-74, set `RESERVATION_ROUTING_SOURCE=reservation_service` in
+the root `.env` and run `docker compose up --build -d backend reservation frontend`.
+Pause booking traffic during a real data cutover; Compose does not make the two
+container updates atomic. Switching back does not copy service bookings into the
+old database.
+
+With service routing enabled, `/api/v1/reservations` and its subpaths go directly
+through Vite to Reservation. Other `/api` requests stay on the backend, including
+login, account lookup, resource administration, and both catalog paths. The
+backend calls Reservation to check catalog availability. Paths, query strings,
+request bodies, and bearer tokens are forwarded unchanged; service failures do
+not fall back to legacy booking storage. Keep `VITE_API_BASE_URL=/api` to use this
+proxy. Vite routing serves the local development stack; a production web server
+must implement equivalent rules.
+
+Native frontend development uses the targets in `frontend/.env.example`. When
+running outside Compose, coordinate its routing setting with the backend's
+`CATALOG_AVAILABILITY_SOURCE` and `RESERVATION_API_URL` settings yourself.
 
 ## Endpoint behavior
 
@@ -168,6 +191,8 @@ the normal application keeps its existing default.
 
 The live checks cover:
 
+- Login, student booking, history, cancellation, and both catalog availability
+  paths through the actual frontend Vite proxy, with service-owned booking storage.
 - Student/admin booking, student history privacy, conflicts, adjacent intervals,
   saved room/equipment deadlines, and storage ownership.
 - Current resource status and deleted resources appearing correctly in history.
@@ -216,11 +241,11 @@ No development data was used or changed.
 
 ## Remaining extraction work
 
-The root application Compose file now starts the Reservation API, but the frontend
-still uses the original backend's booking route. SCRUM-72 covers availability APIs and catalog integration;
+The root application supports coordinated opt-in Reservation routing; the default
+still uses backend booking storage. SCRUM-72 covers availability APIs and catalog integration;
 its [batch availability contract](../specs/scrum-72-batch-availability.md) defines
 the planned endpoint, authentication, batching, pagination, and failure behavior.
-SCRUM-73 still needs frontend routing and coordinated catalog configuration; SCRUM-74
-covers final extraction/cutover verification. This test-only Compose stack does
-not switch the frontend or change the application's deployment configuration.
+SCRUM-73 still needs browser verification of the student booking flow; SCRUM-74
+covers final extraction/cutover verification. The isolated test stack does not
+migrate development records or enable cutover in the normal application.
 The existing Bitbucket pipeline does not yet run these Reservation-service suites.
