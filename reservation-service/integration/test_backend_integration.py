@@ -344,6 +344,97 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
         self.assertEqual(repeat_rejection.json(), first_rejection.json())
         self.assertNotIn(owner.json()["checkedInAt"], repeat_rejection.text)
 
+    def test_inactive_owner_repeat_rejects_previously_issued_token_without_changes(self):
+        room = self.create_resource()
+        booking = self.book(self.booking_body(room))
+        self.assertEqual(booking.status_code, 201, booking.text)
+        reservation_id = int(booking.json()["id"])
+        account_id = int(self.accounts["student"]["id"])
+        headers = self.accounts["student"]["headers"]
+
+        # Only isolated timing fixtures change; production constraints stay on.
+        with self.reservation_db.begin() as connection:
+            connection.execute(text(
+                "DELETE FROM resource_allocations WHERE reservation_id = :id"
+            ), {"id": reservation_id})
+            connection.execute(text(
+                "UPDATE reservations SET start_time = now() - interval '1 minute', "
+                "end_time = now() + interval '59 minutes', "
+                "checkin_deadline = now() + interval '14 minutes' WHERE id = :id"
+            ), {"id": reservation_id})
+            connection.execute(text(
+                "INSERT INTO resource_allocations "
+                "(reservation_id, resource_id, start_time, end_time) "
+                "SELECT id, resource_id, start_time, end_time "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        url = f"/api/v1/reservations/{reservation_id}/check-in"
+        body = {"qrPayload": f"room:{room['id']}"}
+        first = self.reservation.post(url, headers=headers, json=body)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.headers["Cache-Control"], "no-store")
+        original_timestamp = datetime.fromisoformat(first.json()["checkedInAt"])
+        self.assertEqual(first.json(), {
+            "id": str(reservation_id), "status": "ACTIVE",
+            "checkedInAt": original_timestamp.isoformat().replace("+00:00", "Z"),
+        })
+
+        def snapshot():
+            with self.reservation_db.connect() as connection:
+                return tuple(
+                    [dict(row) for row in connection.execute(text(query),
+                        {"id": reservation_id}).mappings().all()]
+                    for query in (
+                        "SELECT * FROM reservations WHERE id = :id",
+                        "SELECT * FROM resource_allocations WHERE reservation_id = :id",
+                        "SELECT * FROM check_ins WHERE reservation_id = :id",
+                    )
+                )
+
+        before = snapshot()
+        self.assertEqual([len(rows) for rows in before], [1, 1, 1])
+        self.assertEqual(before[0][0]["status"], "ACTIVE")
+        self.assertEqual(before[0][0]["user_id"], account_id)
+        self.assertIsNone(before[0][0]["released_at"])
+        self.assertIsNone(before[1][0]["released_at"])
+        self.assertEqual(before[2][0]["checked_in_at"], original_timestamp)
+        self.assertEqual(before[2][0]["method"], "QR")
+        with self.backend_db.connect() as connection:
+            original_status = connection.execute(text(
+                "SELECT status FROM users WHERE id = :id"
+            ), {"id": account_id}).scalar_one()
+        self.assertEqual(original_status, "ACTIVE")
+
+        try:
+            with self.backend_db.begin() as connection:
+                connection.execute(text(
+                    "UPDATE users SET status = 'SUSPENDED' WHERE id = :id"
+                ), {"id": account_id})
+
+            # Reuse the exact token that succeeded before suspension: no login
+            # or token replacement can hide stale account verification.
+            repeat = self.reservation.post(url, headers=headers, json=body)
+            self.assertEqual(repeat.status_code, 401, repeat.text)
+            self.assertEqual(repeat.headers["WWW-Authenticate"], "Bearer")
+            self.assertEqual(repeat.headers["Cache-Control"], "no-store")
+            self.assertEqual(repeat.json(), {"detail": {
+                "code": "INVALID_OR_INACTIVE_ACCOUNT",
+                "message": "Please sign in again.",
+                "fieldErrors": [],
+            }})
+            self.assertNotIn(first.json()["checkedInAt"], repeat.text)
+            self.assertEqual(snapshot(), before)
+        finally:
+            with self.backend_db.begin() as connection:
+                connection.execute(text(
+                    "UPDATE users SET status = :status WHERE id = :id"
+                ), {"id": account_id, "status": original_status})
+
+        restored = self.backend.get("/api/v1/users/me", headers=headers)
+        self.assertEqual(restored.status_code, 200, restored.text)
+        self.assertEqual(restored.json()["id"], str(account_id))
+
     def test_real_login_booking_history_and_storage_boundaries(self):
         room = self.create_resource()
         equipment = self.create_resource("EQUIPMENT")
