@@ -59,6 +59,10 @@ __pycache__/
 coverage/
 .npm-cache/
 
+# Local browser verification artifacts
+.playwright-cli/
+output/playwright/
+
 # Local database data
 postgres_data/
 

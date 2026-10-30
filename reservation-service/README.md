@@ -32,8 +32,8 @@ The settings are read when the process starts; restart after changing them.
 
 | Setting | Purpose |
 | --- | --- |
-| `DATABASE_URL` | Dedicated Reservation-service PostgreSQL database using `postgresql+psycopg`. |
-| `BACKEND_API_URL` | Backend origin, such as `http://localhost:8000`; omit `/api/v1`. |
+| `DATABASE_URL` | Dedicated Reservation-service database using `postgresql+psycopg`, one URL host, and a database name. Connection query options such as `sslmode` are allowed; fragments are rejected. |
+| `BACKEND_API_URL` | HTTP(S) backend origin, such as `http://localhost:8000`; a trailing `/` is allowed. Paths such as `/api/v1`, query strings, fragments, and credentials are rejected at startup. |
 | `BACKEND_TIMEOUT_SECONDS` | HTTP operation timeout; default `2`, greater than zero and at most `30`. |
 | `RESERVATION_MAX_DURATION_MINUTES` | Maximum booking duration; default `120`, minimum `15`. |
 | `RESERVATION_ADVANCE_DAYS` | Maximum advance booking window; default `7`. |
@@ -63,6 +63,64 @@ This initializes an empty service database; it does not copy existing backend
 bookings or perform a production cutover. The backend remains on port `8000`,
 Waitlist normally uses `8001`, and this example uses `8002` for reservations.
 The Reservation service's `/docs` page exposes its reservation endpoints.
+
+Health endpoints require no authentication:
+
+- `GET /health/live` returns `200 {"status":"ok"}` without accessing the database.
+- `GET /health/ready` runs `SELECT 1` against the Reservation database and returns
+  `200 {"status":"ok","database":"ok"}`. Database failures return
+  `503 DATABASE_NOT_READY` with `retryable: true` and `Retry-After: 5`.
+
+Readiness checks database connectivity, not migration completion or backend API
+availability.
+
+### Root Docker Compose startup
+
+With the root `.env` configured as described in the root README, run
+`docker compose up --build` from the repository root. The Reservation API is at
+`http://localhost:8002` by default (`RESERVATION_PORT` changes the host port).
+Containers use `http://reservation:8000`; Reservation reaches accounts and
+resources at `http://backend:8000`. Waitlist defaults to that internal Reservation
+address; remove any old `WAITLIST_RESERVATION_API_URL` override to use it.
+
+Compose waits for `reservation-db` to pass `pg_isready`, then runs
+`reservation-migrate` (`alembic upgrade head`). Only a successful exit allows the
+Reservation API and worker to start. The API also waits for backend database
+readiness; Waitlist waits for Reservation readiness. A migration failure blocks
+startup. Fix the cause and rerun `docker compose up --build`.
+
+Migrations run in their own job so API restarts and additional API instances do
+not each attempt schema changes. Alembic applies only pending revisions; the job
+can run again during a later Compose startup without rebuilding existing tables.
+`docker compose restart reservation` restarts only the API. Dependency conditions
+gate Compose startup; they do not automatically stop dependents after an outage.
+
+Backend migration and demo-seed commands in the root README are still required.
+This starts the Reservation service but does not copy existing booking records.
+
+### Frontend routing and coordinated cutover
+
+Root Compose uses `RESERVATION_ROUTING_SOURCE` for both frontend routing and the
+backend's `CATALOG_AVAILABILITY_SOURCE`. The default `backend` preserves existing
+booking storage. For a fresh isolated stack, or after existing booking data is
+migrated under SCRUM-74, set `RESERVATION_ROUTING_SOURCE=reservation_service` in
+the root `.env` and run `docker compose up --build -d backend reservation frontend`.
+Pause booking traffic during a real data cutover; Compose does not make the two
+container updates atomic. Switching back does not copy service bookings into the
+old database.
+
+With service routing enabled, `/api/v1/reservations` and its subpaths go directly
+through Vite to Reservation. Other `/api` requests stay on the backend, including
+login, account lookup, resource administration, and both catalog paths. The
+backend calls Reservation to check catalog availability. Paths, query strings,
+request bodies, and bearer tokens are forwarded unchanged; service failures do
+not fall back to legacy booking storage. Keep `VITE_API_BASE_URL=/api` to use this
+proxy. Vite routing serves the local development stack; a production web server
+must implement equivalent rules.
+
+Native frontend development uses the targets in `frontend/.env.example`. When
+running outside Compose, coordinate its routing setting with the backend's
+`CATALOG_AVAILABILITY_SOURCE` and `RESERVATION_API_URL` settings yourself.
 
 ## Endpoint behavior
 
@@ -133,6 +191,8 @@ the normal application keeps its existing default.
 
 The live checks cover:
 
+- Login, student booking, history, cancellation, and both catalog availability
+  paths through the actual frontend Vite proxy, with service-owned booking storage.
 - Student/admin booking, student history privacy, conflicts, adjacent intervals,
   saved room/equipment deadlines, and storage ownership.
 - Current resource status and deleted resources appearing correctly in history.
@@ -179,13 +239,33 @@ The live run used the repository's actual backend and production Reservation
 Dockerfiles, real backend-issued tokens, and separate PostgreSQL 16 databases.
 No development data was used or changed.
 
+### Browser booking smoke check
+
+With Docker Desktop, Node.js/npm, and Chrome installed, run these from the root.
+This uses a separate project, temporary databases, and a localhost-only frontend
+port (`5183`); normal application routing and records are unchanged.
+
+```powershell
+docker compose -p allocat-reservation-browser -f reservation-service/compose.integration.yml -f reservation-service/compose.browser.yml up --build -d --wait frontend-proxy
+npx --yes --package @playwright/cli playwright-cli -s=allocat-reservation-browser open http://127.0.0.1:5183/login --browser chrome
+npx --yes --package @playwright/cli playwright-cli -s=allocat-reservation-browser run-code --filename reservation-service/browser/booking-flow.js
+npx --yes --package @playwright/cli playwright-cli -s=allocat-reservation-browser close
+docker compose -p allocat-reservation-browser -f reservation-service/compose.integration.yml -f reservation-service/compose.browser.yml down
+```
+
+The check uses fictional seeded student credentials and browser controls to sign
+in, open a room, book tomorrow from 14:00 to 15:00 in browser-local time, verify
+confirmation/history, and cancel. Expect `result: "PASS"`; screenshots are saved
+under ignored `output/playwright/`. Run the close/down commands even if it fails.
+The HTTP integration suite separately verifies catalog availability and storage.
+
 ## Remaining extraction work
 
-The root application Compose file and frontend still use the original backend's
-booking route. SCRUM-72 covers availability APIs and catalog integration;
+The root application supports coordinated opt-in Reservation routing; the default
+still uses backend booking storage. SCRUM-72 covers availability APIs and catalog integration;
 its [batch availability contract](../specs/scrum-72-batch-availability.md) defines
 the planned endpoint, authentication, batching, pagination, and failure behavior.
-SCRUM-73 covers the application startup/routing and health endpoints; SCRUM-74
-covers final extraction/cutover verification. This test-only Compose stack does
-not switch the frontend or change the application's deployment configuration.
+The browser smoke check covers SCRUM-73's student booking flow; SCRUM-74
+covers final extraction/cutover verification. The isolated test stack does not
+migrate development records or enable cutover in the normal application.
 The existing Bitbucket pipeline does not yet run these Reservation-service suites.

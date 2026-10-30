@@ -110,6 +110,22 @@ services:
       timeout: 3s
       retries: 30
 
+  frontend-proxy:
+    build: ../frontend
+    environment:
+      __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: frontend-proxy
+      VITE_API_BASE_URL: /api
+      RESERVATION_ROUTING_SOURCE: reservation_service
+      BACKEND_PROXY_TARGET: http://backend:8000
+      RESERVATION_PROXY_TARGET: http://reservation:8000
+    depends_on:
+      reservation: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:5173/').then(r => { if (!r.ok) process.exit(1); }).catch(() => process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   live-tests:
     build:
       context: .
@@ -119,6 +135,7 @@ services:
       LIVE_RESERVATION_API_URL: http://reservation:8000
       LIVE_UNAVAILABLE_API_URL: http://reservation-unavailable:8000
       LIVE_CATALOG_UNAVAILABLE_API_URL: http://backend-unavailable:8000
+      LIVE_FRONTEND_API_URL: http://frontend-proxy:5173
       LIVE_BACKEND_DATABASE_URL: postgresql+psycopg://checkpoint:checkpoint_only@backend-db:5432/backend_integration
       LIVE_RESERVATION_DATABASE_URL: postgresql+psycopg://checkpoint:checkpoint_only@reservation-db:5432/reservations_integration
     command: ["python", "-m", "unittest", "discover", "-s", "integration", "-v"]
@@ -127,6 +144,7 @@ services:
       reservation-unavailable: {condition: service_healthy}
       backend-unavailable: {condition: service_healthy}
       reservation-worker: {condition: service_started}
+      frontend-proxy: {condition: service_healthy}
 
 networks:
   default:
