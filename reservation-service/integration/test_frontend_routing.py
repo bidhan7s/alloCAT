@@ -2,7 +2,9 @@
 
 import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import Barrier
 from uuid import uuid4
 
 import httpx
@@ -20,6 +22,73 @@ class LiveFrontendRoutingTests(backend_integration.LiveServiceTestCase):
             raise unittest.SkipTest("Requires the isolated frontend proxy")
         cls.frontend = httpx.Client(base_url=url, timeout=10)
         cls.addClassCleanup(cls.frontend.close)
+
+    def test_simultaneous_proxy_bookings_have_one_winner_and_allow_adjacent_slots(self):
+        # HTTP requests start together without patching either running service.
+        # The service suite separately forces the database-constraint race.
+        for kind in ("ROOM", "EQUIPMENT"):
+            with self.subTest(kind=kind):
+                resource = self.create_resource(kind)
+                body = self.booking_body(resource)
+                barrier = Barrier(2)
+
+                def attempt(account):
+                    barrier.wait(timeout=10)
+                    return self.book(body, account, client=self.frontend)
+
+                with ThreadPoolExecutor(max_workers=2) as executor:
+                    futures = [executor.submit(attempt, name) for name in ("student", "other")]
+                    responses = [future.result(timeout=30) for future in futures]
+                self.assertEqual(
+                    sorted(response.status_code for response in responses), [201, 409],
+                    [response.text for response in responses],
+                )
+                conflict = next(response for response in responses if response.status_code == 409)
+                self.assertEqual(conflict.json()["detail"]["code"], "RESERVATION_CONFLICT")
+                for engine, expected in ((self.reservation_db, 1), (self.backend_db, 0)):
+                    with engine.connect() as connection:
+                        for table in ("reservations", "resource_allocations"):
+                            count = connection.scalar(text(
+                                f"SELECT count(*) FROM {table} WHERE resource_id = :id"
+                            ), {"id": int(resource["id"])})
+                            self.assertEqual(count, expected, table)
+
+                adjacent_body = {
+                    **body, "startTime": body["endTime"],
+                    "endTime": (
+                        datetime.fromisoformat(body["endTime"]) + timedelta(hours=1)
+                    ).isoformat(),
+                }
+                adjacent = self.book(adjacent_body, "other", client=self.frontend)
+                self.assertEqual(adjacent.status_code, 201, adjacent.text)
+
+    def test_direct_backend_booking_stays_closed_even_when_reservation_is_unreachable(self):
+        unreachable_url = os.getenv("LIVE_CATALOG_UNAVAILABLE_API_URL")
+        if not unreachable_url:
+            self.skipTest("Requires the backend with an unreachable Reservation API")
+        resource = self.create_resource()
+        body = self.booking_body(resource)
+        with httpx.Client(base_url=unreachable_url, timeout=5) as unreachable:
+            for client in (self.backend, unreachable):
+                for account in ("student", "admin"):
+                    with self.subTest(backend=str(client.base_url), account=account):
+                        response = self.book(body, account, client=client)
+                        self.assertEqual(response.status_code, 409, response.text)
+                        self.assertEqual(
+                            response.json()["detail"]["code"], "RESERVATION_SERVICE_REQUIRED",
+                        )
+                anonymous = client.post("/api/v1/reservations", json=body)
+                self.assertEqual(anonymous.status_code, 401, anonymous.text)
+
+        for engine in (self.backend_db, self.reservation_db):
+            with engine.connect() as connection:
+                for table in ("reservations", "resource_allocations"):
+                    self.assertEqual(connection.scalar(text(
+                        f"SELECT count(*) FROM {table} WHERE resource_id = :id"
+                    ), {"id": int(resource["id"])}), 0)
+        # Closing the old counter must leave the routed booking path usable.
+        booked = self.book(body, client=self.frontend)
+        self.assertEqual(booked.status_code, 201, booked.text)
 
     def test_login_booking_history_catalog_and_cancellation_through_proxy(self):
         login = self.frontend.post("/api/v1/auth/login", json={

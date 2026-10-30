@@ -200,6 +200,10 @@ The live checks cover:
 
 - Login, student booking, history, cancellation, and both catalog availability
   paths through the actual frontend Vite proxy, with service-owned booking storage.
+- Simultaneous room/equipment bookings through the proxy producing one success
+  and one conflict, with no legacy records, while adjacent bookings still succeed.
+- Direct legacy booking requests rejected after cutover for students and admins,
+  including when the backend cannot reach Reservation; proxy booking remains usable.
 - Student/admin booking, student history privacy, conflicts, adjacent intervals,
   saved room/equipment deadlines, and storage ownership.
 - Current resource status and deleted resources appearing correctly in history.
