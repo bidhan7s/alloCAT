@@ -157,7 +157,10 @@ docker compose run --rm backend python -m app.seed
 | Waitlist liveness             | [http://localhost:8001/health/live](http://localhost:8001/health/live) |
 | Waitlist database readiness   | [http://localhost:8001/health/ready](http://localhost:8001/health/ready) |
 
-Vite proxies frontend `/api` requests to the backend by default. Root Compose's
+Vite proxies `/api/v1/waitlists` requests to the Waitlist service. The student
+**My Waitlists** page supports joining, leaving, and viewing positions; see
+[SCRUM-83 controls and native proxy settings](specs/scrum-83-waitlist-controls.md).
+Other `/api` requests go to the backend by default. Root Compose's
 `RESERVATION_ROUTING_SOURCE=reservation_service` switches reservation requests and
 catalog availability together; enable it only with fresh booking storage or after
 existing records are migrated. See [Reservation routing and startup](reservation-service/README.md#frontend-routing-and-coordinated-cutover).
