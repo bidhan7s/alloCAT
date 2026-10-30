@@ -96,6 +96,76 @@ class LiveServiceTestCase(unittest.TestCase):
 
 
 class LiveBackendIntegrationTests(LiveServiceTestCase):
+    def test_owned_student_room_first_checkin_commits_qr_and_retains_allocation(self):
+        room = self.create_resource()
+        booking = self.book(self.booking_body(room))
+        self.assertEqual(booking.status_code, 201, booking.text)
+        reservation_id = int(booking.json()["id"])
+
+        # Move only this isolated fixture into a generous live window. Recreate
+        # its allocation in the same transaction to respect the immediate
+        # composite foreign key; all production constraints remain enabled.
+        with self.reservation_db.begin() as connection:
+            connection.execute(text(
+                "DELETE FROM resource_allocations WHERE reservation_id = :id"
+            ), {"id": reservation_id})
+            window = connection.execute(text(
+                "UPDATE reservations SET start_time = now() - interval '1 minute', "
+                "end_time = now() + interval '59 minutes', "
+                "checkin_deadline = now() + interval '14 minutes' "
+                "WHERE id = :id RETURNING start_time, checkin_deadline"
+            ), {"id": reservation_id}).one()
+            connection.execute(text(
+                "INSERT INTO resource_allocations "
+                "(reservation_id, resource_id, start_time, end_time) "
+                "SELECT id, resource_id, start_time, end_time "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+            before_allocation = dict(connection.execute(text(
+                "SELECT * FROM resource_allocations WHERE reservation_id = :id"
+            ), {"id": reservation_id}).mappings().one())
+            self.assertIsNone(before_allocation["released_at"])
+            self.assertEqual(connection.scalar(text(
+                "SELECT count(*) FROM check_ins WHERE reservation_id = :id"
+            ), {"id": reservation_id}), 0)
+
+        response = self.reservation.post(
+            f"/api/v1/reservations/{reservation_id}/check-in",
+            headers=self.accounts["student"]["headers"],
+            json={"qrPayload": f"room:{room['id']}"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        payload = response.json()
+        self.assertEqual(set(payload), {"id", "status", "checkedInAt"})
+        self.assertEqual(payload["id"], str(reservation_id))
+        self.assertEqual(payload["status"], "ACTIVE")
+        self.assertTrue(payload["checkedInAt"].endswith("Z"))
+        checked_in_at = datetime.fromisoformat(payload["checkedInAt"])
+        self.assertLessEqual(window.start_time, checked_in_at)
+        self.assertLess(checked_in_at, window.checkin_deadline)
+
+        # A separate connection observes committed state after HTTP success.
+        with self.reservation_db.connect() as connection:
+            check_ins = connection.execute(text(
+                "SELECT checked_in_at, method FROM check_ins WHERE reservation_id = :id"
+            ), {"id": reservation_id}).all()
+            self.assertEqual(check_ins, [(checked_in_at, "QR")])
+            reservation = connection.execute(text(
+                "SELECT user_id, status, start_time, checkin_deadline, "
+                "released_at, no_show_at FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}).one()
+            self.assertEqual(str(reservation.user_id), self.accounts["student"]["id"])
+            self.assertEqual(reservation.status, "ACTIVE")
+            self.assertEqual(reservation.start_time, window.start_time)
+            self.assertEqual(reservation.checkin_deadline, window.checkin_deadline)
+            self.assertIsNone(reservation.released_at)
+            self.assertIsNone(reservation.no_show_at)
+            after_allocation = dict(connection.execute(text(
+                "SELECT * FROM resource_allocations WHERE reservation_id = :id"
+            ), {"id": reservation_id}).mappings().one())
+            self.assertEqual(after_allocation, before_allocation)
+
     def test_real_login_booking_history_and_storage_boundaries(self):
         room = self.create_resource()
         equipment = self.create_resource("EQUIPMENT")
