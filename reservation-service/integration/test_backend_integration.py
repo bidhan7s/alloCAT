@@ -166,6 +166,99 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
             ), {"id": reservation_id}).mappings().one())
             self.assertEqual(after_allocation, before_allocation)
 
+    def test_owned_student_room_late_repeat_preserves_all_records(self):
+        room = self.create_resource()
+        booking = self.book(self.booking_body(room))
+        self.assertEqual(booking.status_code, 201, booking.text)
+        reservation_id = int(booking.json()["id"])
+        with self.reservation_db.begin() as connection:
+            connection.execute(text(
+                "DELETE FROM resource_allocations WHERE reservation_id = :id"
+            ), {"id": reservation_id})
+            connection.execute(text(
+                "UPDATE reservations SET start_time = now() - interval '1 minute', "
+                "end_time = now() + interval '59 minutes', "
+                "checkin_deadline = now() + interval '14 minutes' WHERE id = :id"
+            ), {"id": reservation_id})
+            connection.execute(text(
+                "INSERT INTO resource_allocations "
+                "(reservation_id, resource_id, start_time, end_time) "
+                "SELECT id, resource_id, start_time, end_time "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        url = f"/api/v1/reservations/{reservation_id}/check-in"
+        headers = self.accounts["student"]["headers"]
+        body = {"qrPayload": f"room:{room['id']}"}
+        first = self.reservation.post(url, headers=headers, json=body)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.headers["Cache-Control"], "no-store")
+        original_timestamp = datetime.fromisoformat(first.json()["checkedInAt"])
+        self.assertEqual(first.json(), {
+            "id": str(reservation_id), "status": "ACTIVE",
+            "checkedInAt": original_timestamp.isoformat().replace("+00:00", "Z"),
+        })
+
+        # Keep the HTTP-created check-in timestamp untouched. The midpoint
+        # between that timestamp and this later DB transaction is already past
+        # but still after the check-in: no waiting for a boundary is necessary.
+        # Move the start with the deadline to retain start + 15 minutes, and
+        # recreate the same allocation to satisfy its immediate composite FK.
+        with self.reservation_db.begin() as connection:
+            allocation = connection.execute(text(
+                "DELETE FROM resource_allocations WHERE reservation_id = :id "
+                "RETURNING id, created_at"
+            ), {"id": reservation_id}).one()
+            window = connection.execute(text(
+                "UPDATE reservations r SET "
+                "checkin_deadline = c.checked_in_at + (now() - c.checked_in_at) / 2, "
+                "start_time = c.checked_in_at + (now() - c.checked_in_at) / 2 "
+                "- interval '15 minutes' "
+                "FROM check_ins c WHERE r.id = :id AND c.reservation_id = r.id "
+                "RETURNING r.start_time, r.checkin_deadline, r.end_time, now() AS as_of"
+            ), {"id": reservation_id}).one()
+            self.assertLessEqual(window.start_time, original_timestamp)
+            self.assertLess(original_timestamp, window.checkin_deadline)
+            self.assertLess(window.checkin_deadline, window.as_of)
+            self.assertLess(window.as_of, window.end_time)
+            self.assertEqual(
+                window.checkin_deadline - window.start_time, timedelta(minutes=15),
+            )
+            connection.execute(text(
+                "INSERT INTO resource_allocations "
+                "(id, reservation_id, resource_id, start_time, end_time, created_at) "
+                "OVERRIDING SYSTEM VALUE "
+                "SELECT :allocation_id, id, resource_id, start_time, end_time, :created_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id, "allocation_id": allocation.id,
+                "created_at": allocation.created_at})
+
+        def snapshot():
+            with self.reservation_db.connect() as connection:
+                return tuple(
+                    [dict(row) for row in connection.execute(text(query),
+                        {"id": reservation_id}).mappings().all()]
+                    for query in (
+                        "SELECT * FROM reservations WHERE id = :id",
+                        "SELECT * FROM resource_allocations WHERE reservation_id = :id",
+                        "SELECT * FROM check_ins WHERE reservation_id = :id",
+                    )
+                )
+
+        before = snapshot()
+        self.assertEqual([len(rows) for rows in before], [1, 1, 1])
+        self.assertEqual(before[0][0]["status"], "ACTIVE")
+        self.assertIsNone(before[0][0]["released_at"])
+        self.assertIsNone(before[1][0]["released_at"])
+        self.assertEqual(before[2][0]["method"], "QR")
+        self.assertEqual(before[2][0]["checked_in_at"], original_timestamp)
+
+        repeat = self.reservation.post(url, headers=headers, json=body)
+        self.assertEqual(repeat.status_code, 200, repeat.text)
+        self.assertEqual(repeat.headers["Cache-Control"], "no-store")
+        self.assertEqual(repeat.json(), first.json())
+        self.assertEqual(snapshot(), before)
+
     def test_real_login_booking_history_and_storage_boundaries(self):
         room = self.create_resource()
         equipment = self.create_resource("EQUIPMENT")
