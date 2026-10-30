@@ -457,6 +457,16 @@ class BookingServiceTests(unittest.TestCase):
         with Session(self.engine) as session:
             def fail_commit():
                 session.flush()
+                pending = session.execute(text(
+                    "SELECT r.status, r.cancelled_at, r.released_at, "
+                    "a.released_at AS allocation_released_at "
+                    "FROM reservations r JOIN resource_allocations a "
+                    "ON a.reservation_id = r.id WHERE r.id = :id"
+                ), {"id": int(booking["id"])}).mappings().one()
+                self.assertEqual(dict(pending), {
+                    "status": "CANCELLED", "cancelled_at": NOW,
+                    "released_at": NOW, "allocation_released_at": NOW,
+                })
                 raise RuntimeError("Simulated failure before commit")
 
             with patch.object(session, "commit", side_effect=fail_commit):
@@ -464,7 +474,14 @@ class BookingServiceTests(unittest.TestCase):
                     self.service.cancel_reservation(session, 7, int(booking["id"]))
             self.assertFalse(session.in_transaction())
         self.assertEqual(self._cancellation_snapshot(booking["id"]), before)
+        retry_time = NOW + timedelta(minutes=1)
+        self.service.datetime.now.return_value = retry_time
         self.assertEqual(self._cancel(booking["id"])["status"], "CANCELLED")
+        reservation, allocation = self._cancellation_snapshot(booking["id"])
+        self.assertEqual(reservation["status"], "CANCELLED")
+        self.assertEqual(reservation["cancelled_at"], retry_time)
+        self.assertEqual(reservation["released_at"], retry_time)
+        self.assertEqual(allocation["released_at"], retry_time)
 
     def test_cancellation_makes_slot_available_for_another_student(self):
         booking = self._book()
@@ -591,6 +608,153 @@ class BookingServiceTests(unittest.TestCase):
         self.assertEqual(reservation["end_time"], before_reservation["end_time"])
         self.assertEqual(allocation["id"], before_allocation["id"])
         self.assertEqual(allocation["reservation_id"], reservation["id"])
+
+    def test_cancellation_route_rejects_another_owner_without_changes(self):
+        from app.auth import get_backend_client
+        from app.core.config import get_settings
+        from app.core.db import get_db
+        from app.main import app
+
+        def handler(request):
+            self.assertEqual(request.url.path, "/api/v1/users/me")
+            self.assertEqual(request.headers["Authorization"], "Bearer existing-token")
+            return httpx.Response(200, json={"id": "17", "role": "student"})
+
+        def database():
+            with Session(self.engine) as session:
+                yield session
+
+        backend_client = self.enterContext(
+            httpx.Client(transport=httpx.MockTransport(handler))
+        )
+        previous = app.dependency_overrides.copy()
+        self.addCleanup(setattr, app, "dependency_overrides", previous)
+        app.dependency_overrides = {
+            get_db: database,
+            get_settings: lambda: self.settings,
+            get_backend_client: lambda: backend_client,
+        }
+        client = self.enterContext(TestClient(app))
+
+        booking = self._book(user_id=8)
+        before = self._cancellation_snapshot(booking["id"])
+
+        response = client.post(
+            f"/api/v1/reservations/{booking['id']}/cancel",
+            headers={"Authorization": "Bearer existing-token"},
+        )
+
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertEqual(response.json()["detail"]["code"], "RESERVATION_NOT_FOUND")
+        self.assertEqual(self._cancellation_snapshot(booking["id"]), before)
+
+    def test_cancellation_route_rejects_exact_start_and_later_without_changes(self):
+        from app.auth import get_backend_client
+        from app.core.config import get_settings
+        from app.core.db import get_db
+        from app.main import app
+
+        def handler(request):
+            self.assertEqual(request.url.path, "/api/v1/users/me")
+            self.assertEqual(request.headers["Authorization"], "Bearer existing-token")
+            return httpx.Response(200, json={"id": "17", "role": "student"})
+
+        def database():
+            with Session(self.engine) as session:
+                yield session
+
+        backend_client = self.enterContext(
+            httpx.Client(transport=httpx.MockTransport(handler))
+        )
+        previous = app.dependency_overrides.copy()
+        self.addCleanup(setattr, app, "dependency_overrides", previous)
+        app.dependency_overrides = {
+            get_db: database,
+            get_settings: lambda: self.settings,
+            get_backend_client: lambda: backend_client,
+        }
+        client = self.enterContext(TestClient(app))
+
+        booking = self._book(user_id=17)
+        before = self._cancellation_snapshot(booking["id"])
+
+        for moment in (START, START + timedelta(microseconds=1), END):
+            with self.subTest(moment=moment):
+                self.service.datetime.now.return_value = moment
+                response = client.post(
+                    f"/api/v1/reservations/{booking['id']}/cancel",
+                    headers={"Authorization": "Bearer existing-token"},
+                )
+
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertEqual(
+                    response.json()["detail"]["code"], "RESERVATION_ALREADY_STARTED",
+                )
+                self.assertEqual(self._cancellation_snapshot(booking["id"]), before)
+
+    def test_cancellation_route_rejects_other_statuses_without_changes(self):
+        from app.auth import get_backend_client
+        from app.core.config import get_settings
+        from app.core.db import get_db
+        from app.main import app
+
+        def handler(request):
+            self.assertEqual(request.url.path, "/api/v1/users/me")
+            self.assertEqual(request.headers["Authorization"], "Bearer existing-token")
+            return httpx.Response(200, json={"id": "17", "role": "student"})
+
+        def database():
+            with Session(self.engine) as session:
+                yield session
+
+        backend_client = self.enterContext(
+            httpx.Client(transport=httpx.MockTransport(handler))
+        )
+        previous = app.dependency_overrides.copy()
+        self.addCleanup(setattr, app, "dependency_overrides", previous)
+        app.dependency_overrides = {
+            get_db: database,
+            get_settings: lambda: self.settings,
+            get_backend_client: lambda: backend_client,
+        }
+        client = self.enterContext(TestClient(app))
+
+        statuses = ("AWAITING_CHECKIN", "ACTIVE", "COMPLETED", "CANCELLED", "NO_SHOW", "EXPIRED")
+        for index, status in enumerate(statuses):
+            with self.subTest(status=status):
+                start = START + timedelta(hours=index)
+                booking = self._book(
+                    user_id=17, start=start, end=start + timedelta(hours=1),
+                )
+                with self.engine.begin() as connection:
+                    connection.execute(text(
+                        "UPDATE reservations SET status = :status, "
+                        "cancelled_at = :cancelled_at, "
+                        "no_show_at = :no_show_at, "
+                        "completed_at = :completed_at, "
+                        "released_at = CASE WHEN :held THEN NULL ELSE :now END WHERE id = :id"
+                    ), {"id": int(booking["id"]), "status": status, "now": NOW,
+                        "cancelled_at": NOW if status == "CANCELLED" else None,
+                        "no_show_at": NOW if status == "NO_SHOW" else None,
+                        "completed_at": NOW if status == "COMPLETED" else None,
+                        "held": status in ("AWAITING_CHECKIN", "ACTIVE")})
+                    if status not in ("AWAITING_CHECKIN", "ACTIVE"):
+                        connection.execute(text(
+                            "UPDATE resource_allocations SET released_at = :now "
+                            "WHERE reservation_id = :id"
+                        ), {"now": NOW, "id": int(booking["id"])})
+                before = self._cancellation_snapshot(booking["id"])
+
+                response = client.post(
+                    f"/api/v1/reservations/{booking['id']}/cancel",
+                    headers={"Authorization": "Bearer existing-token"},
+                )
+
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertEqual(
+                    response.json()["detail"]["code"], "RESERVATION_NOT_CANCELLABLE",
+                )
+                self.assertEqual(self._cancellation_snapshot(booking["id"]), before)
 
     def test_booking_route_uses_backend_apis_and_persists_resource_deadlines(self):
         from app.auth import get_backend_client
