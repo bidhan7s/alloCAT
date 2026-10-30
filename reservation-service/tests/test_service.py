@@ -2060,6 +2060,54 @@ class BookingServiceTests(unittest.TestCase):
         self.assertEqual(reservation.released_at, deadline)
         self.assertEqual(allocation.released_at, deadline)
 
+    def test_run_no_show_pass_skips_equipment_booking(self):
+        room_booking = self._book()
+        self.lookup.return_value = self.service.BookingResource(
+            id=2,
+            status="ACTIVE",
+            kind="EQUIPMENT",
+        )
+        equipment_booking = self._book(resource_id=2)
+
+        with self.engine.connect() as connection:
+            room_deadline = connection.scalar(text(
+                "SELECT checkin_deadline FROM reservations WHERE id = :id"
+            ), {"id": int(room_booking["id"])})
+
+        from app.worker import run_no_show_pass
+
+        as_of = room_deadline + timedelta(microseconds=1)
+        changed = run_no_show_pass(as_of, lambda: Session(self.engine))
+
+        self.assertEqual(changed, 1)
+
+        with self.engine.connect() as connection:
+            room_reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": int(room_booking["id"])}).one()
+            room_allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": int(room_booking["id"])}).one()
+            equipment_reservation = connection.execute(text(
+                "SELECT status, no_show_at, released_at "
+                "FROM reservations WHERE id = :id"
+            ), {"id": int(equipment_booking["id"])}).one()
+            equipment_allocation = connection.execute(text(
+                "SELECT released_at FROM resource_allocations "
+                "WHERE reservation_id = :id"
+            ), {"id": int(equipment_booking["id"])}).one()
+
+        self.assertEqual(room_reservation.status, "NO_SHOW")
+        self.assertEqual(room_reservation.no_show_at, as_of)
+        self.assertEqual(room_reservation.released_at, as_of)
+        self.assertEqual(room_allocation.released_at, as_of)
+        self.assertEqual(equipment_reservation.status, "CONFIRMED")
+        self.assertIsNone(equipment_reservation.no_show_at)
+        self.assertIsNone(equipment_reservation.released_at)
+        self.assertIsNone(equipment_allocation.released_at)
+
     def test_worker_restart_processes_booking_missed_while_stopped(self):
         first = self._book()
         first_id = int(first["id"])
