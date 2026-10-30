@@ -259,6 +259,91 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
         self.assertEqual(repeat.json(), first.json())
         self.assertEqual(snapshot(), before)
 
+    def test_other_student_checkin_is_hidden_before_and_after_owner_success(self):
+        room = self.create_resource()
+        booking = self.book(self.booking_body(room))
+        self.assertEqual(booking.status_code, 201, booking.text)
+        reservation_id = int(booking.json()["id"])
+        self.assertNotEqual(self.accounts["student"]["id"], self.accounts["other"]["id"])
+
+        # Prepare only this isolated fixture; keep the immediate composite FK
+        # and deferred allocation constraints enabled throughout the transaction.
+        with self.reservation_db.begin() as connection:
+            connection.execute(text(
+                "DELETE FROM resource_allocations WHERE reservation_id = :id"
+            ), {"id": reservation_id})
+            connection.execute(text(
+                "UPDATE reservations SET start_time = now() - interval '1 minute', "
+                "end_time = now() + interval '59 minutes', "
+                "checkin_deadline = now() + interval '14 minutes' WHERE id = :id"
+            ), {"id": reservation_id})
+            connection.execute(text(
+                "INSERT INTO resource_allocations "
+                "(reservation_id, resource_id, start_time, end_time) "
+                "SELECT id, resource_id, start_time, end_time "
+                "FROM reservations WHERE id = :id"
+            ), {"id": reservation_id})
+
+        def snapshot():
+            with self.reservation_db.connect() as connection:
+                return tuple(
+                    [dict(row) for row in connection.execute(text(query),
+                        {"id": reservation_id}).mappings().all()]
+                    for query in (
+                        "SELECT * FROM reservations WHERE id = :id",
+                        "SELECT * FROM resource_allocations WHERE reservation_id = :id",
+                        "SELECT * FROM check_ins WHERE reservation_id = :id",
+                    )
+                )
+
+        url = f"/api/v1/reservations/{reservation_id}/check-in"
+        body = {"qrPayload": f"room:{room['id']}"}
+
+        def assert_other_student_rejected():
+            before = snapshot()
+            response = self.reservation.post(
+                url, headers=self.accounts["other"]["headers"], json=body,
+            )
+            self.assertEqual(response.status_code, 404, response.text)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            # Exact generic envelope excludes the owner's timestamp, status,
+            # identity, and any other reservation details on both paths.
+            self.assertEqual(response.json(), {"detail": {
+                "code": "RESERVATION_NOT_FOUND",
+                "message": "That reservation could not be found.",
+                "fieldErrors": [],
+            }})
+            self.assertEqual(snapshot(), before)
+            return response
+
+        before = snapshot()
+        self.assertEqual([len(rows) for rows in before], [1, 1, 0])
+        self.assertEqual(before[0][0]["status"], "CONFIRMED")
+        self.assertEqual(str(before[0][0]["user_id"]), self.accounts["student"]["id"])
+        self.assertIsNone(before[1][0]["released_at"])
+        first_rejection = assert_other_student_rejected()
+
+        owner = self.reservation.post(
+            url, headers=self.accounts["student"]["headers"], json=body,
+        )
+        self.assertEqual(owner.status_code, 200, owner.text)
+        self.assertEqual(owner.headers["Cache-Control"], "no-store")
+        self.assertEqual(set(owner.json()), {"id", "status", "checkedInAt"})
+        self.assertEqual(owner.json()["id"], str(reservation_id))
+        self.assertEqual(owner.json()["status"], "ACTIVE")
+        original_timestamp = datetime.fromisoformat(owner.json()["checkedInAt"])
+        after_owner = snapshot()
+        self.assertEqual([len(rows) for rows in after_owner], [1, 1, 1])
+        self.assertEqual(after_owner[0][0]["status"], "ACTIVE")
+        self.assertIsNone(after_owner[0][0]["released_at"])
+        self.assertEqual(after_owner[1], before[1])
+        self.assertEqual(after_owner[2][0]["checked_in_at"], original_timestamp)
+        self.assertEqual(after_owner[2][0]["method"], "QR")
+
+        repeat_rejection = assert_other_student_rejected()
+        self.assertEqual(repeat_rejection.json(), first_rejection.json())
+        self.assertNotIn(owner.json()["checkedInAt"], repeat_rejection.text)
+
     def test_real_login_booking_history_and_storage_boundaries(self):
         room = self.create_resource()
         equipment = self.create_resource("EQUIPMENT")
