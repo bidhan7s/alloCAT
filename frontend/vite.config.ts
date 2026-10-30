@@ -5,7 +5,7 @@ import { createApiProxy } from "./proxy";
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, ".", [
-    "RESERVATION_ROUTING_SOURCE", "BACKEND_PROXY_TARGET", "RESERVATION_PROXY_TARGET",
+    "RESERVATION_ROUTING_SOURCE", "BACKEND_PROXY_TARGET", "RESERVATION_PROXY_TARGET", "WAITLIST_PROXY_TARGET",
   ]);
   return {
     plugins: [react(), tailwindcss()],

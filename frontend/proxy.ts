@@ -7,10 +7,12 @@ export function createApiProxy(env: Record<string, string | undefined>): Record<
 
   const backend = env.BACKEND_PROXY_TARGET || "http://localhost:8000";
   const reservation = env.RESERVATION_PROXY_TARGET || "http://localhost:8002";
+  const waitlist = env.WAITLIST_PROXY_TARGET || "http://localhost:8001";
 
   return {
     // Match the collection, query strings, and subpaths, but not similar names.
     "^/api/v1/reservations(?:/|\\?|$)": source === "reservation_service" ? reservation : backend,
+    "^/api/v1/waitlists(?:/|\\?|$)": waitlist,
     "/api": backend,
   };
 }

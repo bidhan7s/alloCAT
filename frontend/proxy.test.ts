@@ -10,6 +10,7 @@ describe("actual Vite API forwarding", () => {
   let vite: ViteDevServer | undefined;
   let backend: string;
   let reservation: string;
+  let waitlist: string;
   let base: string;
   const received: string[] = [];
 
@@ -43,6 +44,7 @@ describe("actual Vite API forwarding", () => {
         proxy: createApiProxy({
           RESERVATION_ROUTING_SOURCE: source,
           BACKEND_PROXY_TARGET: backend, RESERVATION_PROXY_TARGET: reservation,
+          WAITLIST_PROXY_TARGET: waitlist,
         }),
       },
     });
@@ -56,6 +58,7 @@ describe("actual Vite API forwarding", () => {
     received.length = 0;
     backend = await upstream("backend");
     reservation = await upstream("reservation");
+    waitlist = await upstream("waitlist");
   });
 
   afterEach(async () => {
@@ -92,7 +95,7 @@ describe("actual Vite API forwarding", () => {
   it.each([
     "/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/users/me",
     "/api/v1/resources", "/api/v1/resources/12", "/api/v1/resources/availability?availableOnly=true",
-    "/api/health/live", "/api/v1/reservations-other",
+    "/api/health/live", "/api/v1/reservations-other", "/api/v1/waitlists-other",
   ])("keeps %s on backend after cutover", async (path) => {
     await start("reservation_service");
     expect(await (await fetch(`${base}${path}`)).json()).toMatchObject({ service: "backend" });
@@ -105,6 +108,31 @@ describe("actual Vite API forwarding", () => {
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(await response.json()).toMatchObject({ service: "reservation" });
     expect(received).toEqual(["reservation"]);
+  });
+
+  it.each([
+    ["/api/v1/waitlists", "GET"],
+    ["/api/v1/waitlists?refresh=1", "GET"],
+    ["/api/v1/waitlists", "POST"],
+    ["/api/v1/waitlists/9007199254740993", "DELETE"],
+  ])("routes waitlist %s %s independently of booking cutover", async (path, method) => {
+    await start();
+    const body = method === "POST" ? JSON.stringify({ resourceId: 12,
+      desiredStart: "2026-11-01T10:00:00Z", desiredEnd: "2026-11-01T11:00:00Z" }) : undefined;
+    const response = await fetch(`${base}${path}`, {
+      method, headers: { Authorization: "Bearer example", "Content-Type": "application/json" }, body,
+    });
+    expect(await response.json()).toEqual({ service: "waitlist", path, method,
+      authorization: "Bearer example", body: body ?? "" });
+    expect(received).toEqual(["waitlist"]);
+  });
+
+  it("preserves a waitlist outage without trying another service", async () => {
+    await start("reservation_service");
+    const response = await fetch(`${base}/api/v1/waitlists/unavailable`);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(received).toEqual(["waitlist"]);
   });
 
   it("rejects a misspelled source instead of silently routing to another database", () => {
