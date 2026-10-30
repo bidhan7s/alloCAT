@@ -72,7 +72,32 @@ Health endpoints require no authentication:
   `503 DATABASE_NOT_READY` with `retryable: true` and `Retry-After: 5`.
 
 Readiness checks database connectivity, not migration completion or backend API
-availability. Compose startup ordering is separate work under SCRUM-73.
+availability.
+
+### Root Docker Compose startup
+
+With the root `.env` configured as described in the root README, run
+`docker compose up --build` from the repository root. The Reservation API is at
+`http://localhost:8002` by default (`RESERVATION_PORT` changes the host port).
+Containers use `http://reservation:8000`; Reservation reaches accounts and
+resources at `http://backend:8000`. Waitlist defaults to that internal Reservation
+address; remove any old `WAITLIST_RESERVATION_API_URL` override to use it.
+
+Compose waits for `reservation-db` to pass `pg_isready`, then runs
+`reservation-migrate` (`alembic upgrade head`). Only a successful exit allows the
+Reservation API and worker to start. The API also waits for backend database
+readiness; Waitlist waits for Reservation readiness. A migration failure blocks
+startup. Fix the cause and rerun `docker compose up --build`.
+
+Migrations run in their own job so API restarts and additional API instances do
+not each attempt schema changes. Alembic applies only pending revisions; the job
+can run again during a later Compose startup without rebuilding existing tables.
+`docker compose restart reservation` restarts only the API. Dependency conditions
+gate Compose startup; they do not automatically stop dependents after an outage.
+
+Backend migration and demo-seed commands in the root README are still required.
+This starts the Reservation service but does not copy existing booking records,
+switch catalog availability, or change frontend routing.
 
 ## Endpoint behavior
 
@@ -191,11 +216,11 @@ No development data was used or changed.
 
 ## Remaining extraction work
 
-The root application Compose file and frontend still use the original backend's
-booking route. SCRUM-72 covers availability APIs and catalog integration;
+The root application Compose file now starts the Reservation API, but the frontend
+still uses the original backend's booking route. SCRUM-72 covers availability APIs and catalog integration;
 its [batch availability contract](../specs/scrum-72-batch-availability.md) defines
 the planned endpoint, authentication, batching, pagination, and failure behavior.
-SCRUM-73 covers the application startup/routing and health endpoints; SCRUM-74
+SCRUM-73 still needs frontend routing and coordinated catalog configuration; SCRUM-74
 covers final extraction/cutover verification. This test-only Compose stack does
 not switch the frontend or change the application's deployment configuration.
 The existing Bitbucket pipeline does not yet run these Reservation-service suites.

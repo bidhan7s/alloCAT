@@ -41,6 +41,26 @@ services:
       reservation-migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+  reservation:
+    build: ./reservation-service
+    environment:
+      DATABASE_URL: postgresql+psycopg://${RESERVATION_POSTGRES_USER:-allocat_reservation}:${RESERVATION_POSTGRES_PASSWORD:-reservation_dev_only}@reservation-db:5432/${RESERVATION_POSTGRES_DB:-allocat_reservations}
+      BACKEND_API_URL: http://backend:8000
+      BACKEND_TIMEOUT_SECONDS: ${RESERVATION_BACKEND_TIMEOUT_SECONDS:-2}
+      RESERVATION_MAX_DURATION_MINUTES: ${RESERVATION_MAX_DURATION_MINUTES:-120}
+      RESERVATION_ADVANCE_DAYS: ${RESERVATION_ADVANCE_DAYS:-7}
+    ports: ["${RESERVATION_PORT:-8002}:8000"]
+    depends_on:
+      reservation-migrate:
+        condition: service_completed_successfully
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
   backend:
     build: ./backend
     environment:
@@ -52,6 +72,12 @@ services:
     ports: ["${BACKEND_PORT:-8000}:8000"]
     depends_on:
       db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
   waitlist:
     build: ./waitlist
     environment:
@@ -59,12 +85,13 @@ services:
       WAITLIST_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-allocat}:${POSTGRES_PASSWORD:-allocat_dev_only}@db:5432/${POSTGRES_DB:-allocat}
       WAITLIST_BACKEND_API_URL: http://backend:8000
       WAITLIST_BACKEND_TIMEOUT_SECONDS: ${WAITLIST_BACKEND_TIMEOUT_SECONDS:-2}
-      WAITLIST_RESERVATION_API_URL: ${WAITLIST_RESERVATION_API_URL:-http://host.docker.internal:8002}
+      WAITLIST_RESERVATION_API_URL: ${WAITLIST_RESERVATION_API_URL:-http://reservation:8000}
       WAITLIST_RESERVATION_TIMEOUT_SECONDS: ${WAITLIST_RESERVATION_TIMEOUT_SECONDS:-2}
     ports: ["${WAITLIST_PORT:-8001}:8001"]
     depends_on:
       db: { condition: service_healthy }
       backend: { condition: service_started }
+      reservation: { condition: service_healthy }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health/ready', timeout=2)"]
       interval: 10s
