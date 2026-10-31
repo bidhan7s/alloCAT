@@ -233,6 +233,23 @@ docker compose -p allocat-reservation-integration -f reservation-service/compose
 
 Temporary database contents disappear when the database containers stop.
 
+### Bitbucket CI
+
+The `Reservation PostgreSQL tests and authenticated smoke` pipeline step installs
+both services' pinned dependencies and runs `python reservation-service/ci/verify.py`
+from the repository root. `CI_POSTGRES_URL` must select a disposable PostgreSQL
+database named `reservation_ci`; the account must be able to create databases.
+The runner waits for PostgreSQL, runs the service suite with database tests enabled,
+then creates fresh `backend_integration` and `reservations_integration` databases.
+It refuses to overwrite either database. Bitbucket discards the database service
+after the step; do not run this against your development server.
+
+The runner migrates both databases, seeds fictional backend accounts, starts the
+APIs on loopback ports 8000/8002, and reuses the live authenticated booking/history
+test, including conflicts, adjacent bookings, ownership, and storage boundaries.
+Processes stop on success or failure; failed smoke checks print API logs. This
+step does not start Vite or run the full proxy/outage integration suite above.
+
 ### Verified results
 
 On October 20, 2026, both documented commands completed with exit code `0`:
@@ -279,4 +296,5 @@ the planned endpoint, authentication, batching, pagination, and failure behavior
 The browser smoke check covers SCRUM-73's student booking flow; SCRUM-74
 covers final extraction/cutover verification. The isolated test stack does not
 migrate development records or enable cutover in the normal application.
-The existing Bitbucket pipeline does not yet run these Reservation-service suites.
+Bitbucket now includes the Reservation suite and authenticated service smoke check;
+the full frontend-proxy integration stack remains a separate verification command.

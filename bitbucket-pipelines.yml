@@ -2,6 +2,9 @@ image: node:22
 
 definitions:
   services:
+    reservation-postgres:
+      image: postgres:16
+      variables: { POSTGRES_DB: reservation_ci, POSTGRES_USER: allocat, POSTGRES_PASSWORD: allocat_ci }
     postgres:
       image: postgres:16
       variables: { POSTGRES_DB: allocat, POSTGRES_USER: allocat, POSTGRES_PASSWORD: allocat_ci }
@@ -38,6 +41,16 @@ pipelines:
           - cd waitlist
           - ruff check .
           - pytest
+    - step:
+        name: Reservation PostgreSQL tests and authenticated smoke
+        image: python:3.12
+        services: [reservation-postgres]
+        caches: [pip]
+        script:
+          - pip install -r backend/requirements.lock -r reservation-service/requirements-test.txt
+          - ruff check --config backend/pyproject.toml reservation-service/ci
+          - export CI_POSTGRES_URL=postgresql+psycopg://allocat:allocat_ci@localhost:5432/reservation_ci
+          - python reservation-service/ci/verify.py
     - step:
         name: Alembic migration smoke check
         image: python:3.12
