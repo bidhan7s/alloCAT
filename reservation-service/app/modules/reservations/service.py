@@ -7,7 +7,7 @@ from typing import Literal
 
 from fastapi import HTTPException
 from sqlalchemy import select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -328,29 +328,39 @@ def create_reservation(
             f"Bookings may start at most {settings.reservation_advance_days} days ahead.",
         )
 
-    blocking = _blocking_booking(db, data.resource_id, start, end)
-    if blocking is not None:
-        raise _conflict_error(blocking)
+    for attempt in range(2):
+        blocking = _blocking_booking(db, data.resource_id, start, end)
+        if blocking is not None:
+            raise _conflict_error(blocking)
 
-    reservation = Reservation(
-        user_id=user_id, resource_id=data.resource_id, start_time=start, end_time=end,
-        checkin_deadline=(
-            start + timedelta(minutes=CHECKIN_GRACE_MINUTES) if resource.kind == "ROOM" else None
-        ),
-    )
-    reservation.allocation = ResourceAllocation(
-        resource_id=data.resource_id, start_time=start, end_time=end
-    )
-    db.add(reservation)
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
-        if constraint == "ex_resource_allocations_no_overlap":
-            # Another booking may have claimed the interval after our pre-check.
-            raise _conflict_error(_blocking_booking(db, data.resource_id, start, end)) from exc
-        raise
+        reservation = Reservation(
+            user_id=user_id, resource_id=data.resource_id, start_time=start, end_time=end,
+            checkin_deadline=(
+                start + timedelta(minutes=CHECKIN_GRACE_MINUTES) if resource.kind == "ROOM" else None
+            ),
+        )
+        reservation.allocation = ResourceAllocation(
+            resource_id=data.resource_id, start_time=start, end_time=end
+        )
+        db.add(reservation)
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            if constraint == "ex_resource_allocations_no_overlap":
+                # Another booking may have claimed the interval after our pre-check.
+                raise _conflict_error(_blocking_booking(db, data.resource_id, start, end)) from exc
+            raise
+        except OperationalError as exc:
+            db.rollback()
+            # Concurrent GiST exclusion checks can deadlock instead of reporting
+            # an overlap. Retry the rolled-back transaction once, using new rows
+            # and a fresh overlap check; unrelated database failures still escape.
+            if attempt == 0 and getattr(exc.orig, "sqlstate", None) == "40P01":
+                continue
+            raise
+        break
     db.refresh(reservation)
     return reservation_json(reservation)
 

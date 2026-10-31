@@ -8,7 +8,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
-from threading import Barrier, Event
+from threading import Barrier, Event, local
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -2022,7 +2022,8 @@ class BookingServiceTests(unittest.TestCase):
 
         from app.worker import run_no_show_pass
 
-        session_factory = lambda: Session(self.engine)
+        def session_factory():
+            return Session(self.engine)
         self.assertEqual(
             run_no_show_pass(
                 deadline - timedelta(microseconds=1), session_factory,
@@ -2629,7 +2630,8 @@ class BookingServiceTests(unittest.TestCase):
 
         from app.worker import run_no_show_pass
 
-        session_factory = lambda: Session(self.engine)
+        def session_factory():
+            return Session(self.engine)
         self.assertEqual(run_no_show_pass(deadline, session_factory), 1)
 
         with self.engine.connect() as connection:
@@ -2951,8 +2953,69 @@ class BookingServiceTests(unittest.TestCase):
                 )
                 self.assertEqual(self._counts(), (0, 0))
 
+    def test_booking_retries_deadlock_with_a_fresh_transaction(self):
+        from app.modules.reservations.schemas import ReservationCreateBody
+
+        with Session(self.engine) as session:
+            real_commit = session.commit
+            attempts = 0
+
+            def commit_after_one_deadlock():
+                nonlocal attempts
+                attempts += 1
+                session.flush()
+                if attempts == 1:
+                    session.execute(text("""
+                        DO $$ BEGIN
+                            RAISE EXCEPTION 'simulated booking deadlock' USING ERRCODE = '40P01';
+                        END $$;
+                    """))
+                real_commit()
+
+            with patch.object(session, "commit", side_effect=commit_after_one_deadlock):
+                result = self.service.create_reservation(
+                    session, 7,
+                    ReservationCreateBody(resourceId=1, startTime=START, endTime=END),
+                    get_resource=self.lookup, settings=self.settings,
+                )
+
+        self.assertEqual(attempts, 2)
+        self.assertEqual(result["status"], "CONFIRMED")
+        self.assertEqual(self._counts(), (1, 1))
+        self.lookup.assert_called_once_with(1)
+
+    def test_booking_deadlock_retry_is_bounded_and_other_failures_are_not_retried(self):
+        from app.modules.reservations.schemas import ReservationCreateBody
+
+        for sqlstate, expected_attempts in (("40P01", 2), ("08006", 1)):
+            with self.subTest(sqlstate=sqlstate), Session(self.engine) as session:
+                attempts = 0
+
+                def failing_commit():
+                    nonlocal attempts
+                    attempts += 1
+                    session.flush()
+                    session.execute(text(f"""
+                        DO $$ BEGIN
+                            RAISE EXCEPTION 'simulated storage failure' USING ERRCODE = '{sqlstate}';
+                        END $$;
+                    """))
+
+                with patch.object(session, "commit", side_effect=failing_commit):
+                    with self.assertRaises(OperationalError) as caught:
+                        self.service.create_reservation(
+                            session, 7,
+                            ReservationCreateBody(resourceId=1, startTime=START, endTime=END),
+                            get_resource=self.lookup, settings=self.settings,
+                        )
+                self.assertEqual(caught.exception.orig.sqlstate, sqlstate)
+                self.assertEqual(attempts, expected_attempts)
+                self.assertFalse(session.in_transaction())
+                self.assertEqual(self._counts(), (0, 0))
+
     def test_simultaneous_overlaps_have_one_winner(self):
         barrier = Barrier(2)
+        request_state = local()
         original_check = self.service._blocking_booking
 
         def synchronized_check(*args):
@@ -2960,7 +3023,8 @@ class BookingServiceTests(unittest.TestCase):
 
             # Both requests complete the initial overlap check
             # before either starts saving.
-            if result is None:
+            if result is None and not getattr(request_state, "synchronized", False):
+                request_state.synchronized = True
                 barrier.wait(timeout=10)
 
             return result
