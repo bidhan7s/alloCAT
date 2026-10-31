@@ -1,4 +1,4 @@
-# Reservation service: SCRUM-71 integration
+# Reservation service
 
 The Reservation service checks accounts and resources through the existing backend
 APIs. It owns reservation, allocation, and check-in storage; it does not read the
@@ -102,12 +102,55 @@ This starts the Reservation service but does not copy existing booking records.
 
 Root Compose uses `RESERVATION_ROUTING_SOURCE` for both frontend routing and the
 backend's `CATALOG_AVAILABILITY_SOURCE`. The default `backend` preserves existing
-booking storage. For a fresh isolated stack, or after existing booking data is
-migrated under SCRUM-74, set `RESERVATION_ROUTING_SOURCE=reservation_service` in
-the root `.env` and run `docker compose up --build -d backend reservation frontend`.
-Pause booking traffic during a real data cutover; Compose does not make the two
-container updates atomic. Switching back does not copy service bookings into the
-old database.
+booking storage. SCRUM-74 uses fresh Reservation storage: old dummy bookings are
+discarded from the active flow rather than copied. Their backend rows remain, but
+service-mode history and availability do not read them. There is no record importer.
+Keep the default if those records still need to be served.
+
+For a fresh development database, configure the root `.env` and signing secret
+using the root README, set `RESERVATION_ROUTING_SOURCE=reservation_service`, then
+run from the repository root:
+
+```powershell
+docker compose up --build -d --wait db reservation-db
+docker compose run --build --rm --no-deps backend alembic upgrade head
+docker compose run --rm --no-deps backend python -m app.seed
+docker compose run --build --rm --no-deps waitlist alembic upgrade head
+docker compose up --build -d --wait backend reservation reservation-worker waitlist frontend
+```
+
+Stop if any command fails. Backend migrations run before seeding; Waitlist has its
+own migration history in the backend database. Reservation migrations run in the
+Compose `reservation-migrate` job before its API/worker start. `--wait` checks
+configured health checks; the frontend has none, so verify its login page yourself.
+These commands do not erase volumes or reset existing databases; use a new Compose
+project name (`-p YOUR_PROJECT` on every command) when you need isolated fresh data.
+Choose unused host ports in `.env` if another stack is running.
+
+For an existing local stack with disposable dummy bookings, stop incoming traffic
+before changing routing:
+
+```powershell
+docker compose stop frontend waitlist reservation-worker reservation backend
+```
+
+Set `RESERVATION_ROUTING_SOURCE=reservation_service` in the root `.env`, ensure the
+migrations above have completed, and rerun the final `up` command. Compose does not
+switch both containers atomically. The stop is needed because old and new booking
+writers must not run while catalog reads use a different source. Restarting a
+container with `docker compose restart` alone does not apply changed environment.
+
+Verify login and a fresh booking at `http://localhost:5173`, history ownership,
+conflict rejection, and both catalog paths with 15-minute-aligned time filters. Direct backend booking
+must return `409 RESERVATION_SERVICE_REQUIRED`; Reservation readiness is at
+`http://localhost:8002/health/ready`. Waitlist should accept an entry for a slot
+blocked by the new booking and reject an available slot through its direct API on
+port 8001; Vite's proxy currently routes Waitlist paths to the backend, so this
+does not claim Waitlist frontend routing is implemented.
+
+Switching back uses the same stop/edit/up sequence with `backend`; it restores
+legacy storage, not service bookings. Once service-mode bookings exist, keep
+service routing and fix forward unless losing that new dummy history is acceptable.
 
 With service routing enabled, `/api/v1/reservations` and its subpaths go directly
 through Vite to Reservation. Other `/api` requests stay on the backend, including
@@ -252,6 +295,13 @@ step does not start Vite or run the full proxy/outage integration suite above.
 
 ### Verified results
 
+On October 30, 2026, the SCRUM-74 root-Compose rehearsal passed with fresh,
+isolated databases: backend-mode booking, paused switching, service-only storage,
+both catalog paths, history privacy, conflict rejection, cancellation, and direct
+Waitlist availability checks. No existing booking records were imported. The CI
+runner also passed 236 service tests and its authenticated smoke test locally;
+the hosted Bitbucket result still needs checking after upload.
+
 On October 20, 2026, both documented commands completed with exit code `0`:
 
 | Suite | Result |
@@ -293,8 +343,8 @@ The root application supports coordinated opt-in Reservation routing; the defaul
 still uses backend booking storage. SCRUM-72 covers availability APIs and catalog integration;
 its [batch availability contract](../specs/scrum-72-batch-availability.md) defines
 the planned endpoint, authentication, batching, pagination, and failure behavior.
-The browser smoke check covers SCRUM-73's student booking flow; SCRUM-74
-covers final extraction/cutover verification. The isolated test stack does not
-migrate development records or enable cutover in the normal application.
+The browser smoke check covers SCRUM-73's student booking flow; SCRUM-74 verifies
+fresh-data extraction and the coordinated switch above. The isolated test stacks
+do not migrate development records or enable routing in the normal application.
 Bitbucket now includes the Reservation suite and authenticated service smoke check;
 the full frontend-proxy integration stack remains a separate verification command.

@@ -162,8 +162,9 @@ Vite proxies `/api/v1/waitlists` requests to the Waitlist service. The student
 [SCRUM-83 controls and native proxy settings](specs/scrum-83-waitlist-controls.md).
 Other `/api` requests go to the backend by default. Root Compose's
 `RESERVATION_ROUTING_SOURCE=reservation_service` switches reservation requests and
-catalog availability together; enable it only with fresh booking storage or after
-existing records are migrated. See [Reservation routing and startup](reservation-service/README.md#frontend-routing-and-coordinated-cutover).
+catalog availability together. SCRUM-74 starts with fresh Reservation storage and
+does not copy old dummy bookings. See [Reservation routing and startup](reservation-service/README.md#frontend-routing-and-coordinated-cutover)
+for migration order, paused switching, and verification.
 Stop the stack with `docker compose down`; the database volume is retained.
 
 To start only the Waitlist service and its dependencies in Compose, run `docker compose up --build db backend waitlist` from the repository root. For standalone development, copy `waitlist/.env.example` to `waitlist/.env`, install `waitlist/requirements.lock`, and run `uvicorn app.main:app --host 0.0.0.0 --port 8001` from `waitlist/`. `WAITLIST_DATABASE_URL` must point to PostgreSQL and `WAITLIST_BACKEND_API_URL` to the backend origin. The authenticated `GET /api/v1/waitlist/me` endpoint demonstrates the account check; every request forwards its bearer token to backend `GET /api/v1/users/me`. The backend owns token validation and active-account checking, and the Waitlist service requires the returned role to be `student`. Backend outages or unusable responses return a retryable `503` with `Retry-After`; no JWT signing secret is copied into the Waitlist service.
