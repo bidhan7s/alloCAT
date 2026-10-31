@@ -9,6 +9,11 @@ from pydantic import ValidationError
 from app.core.config import Settings
 
 
+WINDOWS_PROCESS_ENV = {
+    key: value for key, value in os.environ.items() if key.upper() == "SYSTEMROOT"
+}
+
+
 @patch.dict(os.environ, {}, clear=True)
 class SettingsTests(unittest.TestCase):
     def settings(self, **overrides):
@@ -129,6 +134,7 @@ class SettingsTests(unittest.TestCase):
                     [sys.executable, "-c", "import app.main"],
                     env={
                         **os.environ,
+                        **WINDOWS_PROCESS_ENV,
                         "DATABASE_URL": "postgresql+psycopg://unused:unused@localhost/unused",
                         **overrides,
                     },
