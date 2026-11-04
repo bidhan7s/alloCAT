@@ -6,9 +6,9 @@
 
 Built by Team Enceladus for **CS3398 Software Engineering, Texas State University, Fall 2026**.
 
-**Sprint 1:** September 21–October 2, 2026. Core booking features are integrated into `main`. Sprint 2 work is in progress on development branches, including [Reservation-service authentication/resource integration and verification](reservation-service/README.md).
+**Sprint 1:** September 21–October 2, 2026. **Sprint 2:** October 14–30, 2026; contributions for all five team members are listed below. Sprint 2 work is integrated into `dev`; the team still needs to confirm its single demo branch.
 
-[Bitbucket repository](https://bitbucket.org/cs3398-enceladus-f26/allocat) · [Jira board](https://cs3398-enceladus-f26.atlassian.net/jira/software/projects/SCRUM/boards/1) · [Demo branch: main](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/main/)
+[Bitbucket repository](https://bitbucket.org/cs3398-enceladus-f26/allocat) · [Jira board](https://cs3398-enceladus-f26.atlassian.net/jira/software/projects/SCRUM/boards/1) · [Sprint 1 demo branch: main](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/main/)
 
 ## Table of Contents
 
@@ -22,8 +22,11 @@ Built by Team Enceladus for **CS3398 Software Engineering, Texas State Universit
 - [Sprint 1 Contributions](#sprint-1-contributions)
 - [Sprint 1 Burn-Up Chart](#sprint-1-burn-up-chart)
 - [Next Steps for Sprint 2](#next-steps-for-sprint-2)
+- [Sprint 2 Contributions](#sprint-2-contributions)
+- [Sprint 2 Burn-Up Chart](#sprint-2-burn-up-chart)
+- [Next Steps for Sprint 3](#next-steps-for-sprint-3)
+- [Sprint 2 Waitlist Demo](#sprint-2-waitlist-demo)
 - [Testing and CI](#testing-and-ci)
-- [Development Workflow](#development-workflow)
 
 ## Our Team
 
@@ -39,7 +42,7 @@ Allocat is a web application for students who need access to limited campus reso
 
 Campus resources can remain unused when reservation holders fail to arrive, even while other students are waiting. The wider project aims to recover that unused time through QR check-in, a 15-minute grace period, automatic no-show release, and waitlists. Sprint 1 establishes the authentication, catalog, and booking foundation for those later workflows.
 
-The application uses a modular FastAPI backend, a separately runnable FastAPI Waitlist service, a React frontend, and PostgreSQL. The Waitlist service asks the backend to validate bearer tokens and resolve current account status and role. All demo accounts and catalog data are fictional; the project does not depend on university production systems.
+The application uses a FastAPI backend for accounts and resources, separate Reservation and Waitlist services, a React frontend, and PostgreSQL. Both services ask the backend to validate bearer tokens and resolve current account status and role. All demo accounts and catalog data are fictional; the project does not depend on university production systems.
 
 ## Sprint 1 Features
 
@@ -57,7 +60,7 @@ The booking service creates a reservation and its resource allocation in one tra
 
 Frontend sessions are held in memory: reloading the page, signing out, or token expiration ends the frontend session. Public registration creates students only. The administrator resource-management page is currently a protected placeholder; resource creation is available through the API.
 
-QR check-in, automatic no-show release, personal reservation management/cancellation, waitlists, notifications, equipment pickup/return, and utilization analytics are future work. Existing reservation-screen text about check-in and release describes planned behavior.
+For the historical Sprint 1 scope, QR check-in, no-show release, personal reservation management, and waitlists were future work. Sprint 2 implementation PRs for those features are now merged into `dev`; the feature and contribution sections labelled Sprint 1 describe the earlier release. Automated waitlist offers, notifications, equipment pickup/return, and utilization analytics are not included in the completed Sprint 2 tasks documented below.
 
 ## Technologies
 
@@ -66,13 +69,13 @@ QR check-in, automatic no-show release, personal reservation management/cancella
 | React 19, TypeScript, React Router | Frontend pages, routing, and typed components       |
 | Vite 7, Tailwind CSS 4             | Development server, production build, and styling   |
 | TanStack Query                     | Catalog requests, caching, and server state         |
-| Python 3.12, FastAPI, Pydantic     | Backend and Waitlist APIs, request validation, and configuration |
+| Python 3.12, FastAPI, Pydantic     | Backend, Reservation, and Waitlist APIs, validation, and configuration |
 | SQLAlchemy 2, Psycopg              | Database models, queries, and transactions          |
 | PostgreSQL 16                      | Persistent data and reservation overlap constraints |
 | Alembic                            | Versioned database schema migrations                |
 | PyJWT, Argon2id                    | Access-token authentication and password hashing    |
 | Faker                              | Repeatable fictional demo data                      |
-| Docker and Docker Compose          | Local frontend, backend, Waitlist, and database environment |
+| Docker and Docker Compose          | Local frontend, backend, Reservation, Waitlist, worker, and databases |
 | Pytest, Vitest, Testing Library    | Backend, frontend, and integration tests            |
 | Ruff, ESLint, TypeScript compiler  | Lint and type checks                                |
 | Bitbucket and Bitbucket Pipelines  | Source control and automated checks                 |
@@ -93,14 +96,22 @@ allocat/
     tests/              Backend unit, API, migration, and PostgreSQL tests
     requirements.lock   Pinned Python dependencies
     Dockerfile
+  reservation-service/
+    app/                Booking, history, cancellation, check-in, and no-show worker
+    alembic/            Service-owned reservation and check-in migrations
+    tests/              Unit, API, migration, and PostgreSQL tests
+    integration/        Live service and frontend proxy tests
+    README.md           Service startup, routing, and verification
   waitlist/
-    app/                Waitlist service, account verification, and health checks
+    app/                Waitlist storage, APIs, account checks, and queue logic
+    alembic/            Service-owned waitlist migrations
+    tests/              Validation, ownership, queue, and concurrency tests
     requirements.lock   Pinned Python dependencies
     Dockerfile
     .env.example        Standalone service environment template
   frontend/
     src/
-      features/         Authentication, catalog, and reservation UI
+      features/         Authentication, catalog, reservation, check-in, and waitlist UI
       components/       Shared application shell and components
       lib/              Shared frontend helpers
     package.json        Frontend dependencies and check scripts
@@ -117,7 +128,7 @@ allocat/
   README.md
 ```
 
-Team-facing design deliverables are committed under `specs/`. Local working documents under `docs/` are gitignored and are not required to run the repository.
+Team-facing design deliverables are committed under `specs/`. AI usage reports are committed under `docs/ai-dev-reports/`; other local working documents under `docs/` are ignored and are not required to run the repository.
 
 ## Setup and Running
 
@@ -495,6 +506,289 @@ The team estimated **50 hours**, with **10 hours per member**, using Jira's “S
 - Add waitlists and automatic offers to the next eligible student when a resource becomes available.
 - Track administrator-recorded equipment pickup and return.
 - Add in-app reservation confirmations, waitlist offers, and check-in-deadline reminders.
+
+## Sprint 2 Contributions
+
+All 25 tasks below are **Done in Jira**, with task branches, commits, and merged pull requests into `dev`. The commits are grouped by task and follow the work's dependencies: service storage and APIs before frontend integration and final regression tests.
+
+### Niraj Bhattarai - Reservation Service
+
+> I created the separate Reservation service, connected account and resource APIs, updated catalog availability, and configured service startup, routing, and integration tests.
+
+#### [SCRUM-70 — Create the Reservation service and move booking storage](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-70)
+
+- **Branch:** `SCRUM-70-create-the-reservation-service-`
+- **Commit:** [Create Reservation storage and booking API](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/c73f5366ab988ee4df5ef1bba003bef0d6972295)
+- **Pull requests:** [#10](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/10) and [#11](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/11) — merged into `dev`.
+- **Deliverables:** `reservation-service/app/models/reservation.py`, `reservation-service/app/models/allocation.py`, `reservation-service/alembic/versions/0001_reservation_storage.py`.
+- **Key contributions:** Created the standalone Reservation service, its models and migrations, and the booking API. Retained booking validation and PostgreSQL overlap protection, with migration and booking tests.
+
+#### [SCRUM-71 — Integrate authentication and resource APIs](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-71)
+
+- **Branch:** `SCRUM-71-integrate-authentication-and-re`
+- **Commit:** [Connect authentication and resource APIs](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/7b345c4566a4a4db579f0444b6408d654a317b62)
+- **Pull request:** [#16](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/16) — merged into `dev`.
+- **Deliverables:** `reservation-service/app/accounts.py`, `reservation-service/app/auth.py`, `reservation-service/app/resources.py`.
+- **Key contributions:** Connected account verification and resource lookups through backend APIs. Applied current account status and permissions to booking and history requests, with retryable errors when required services are unavailable.
+
+#### [SCRUM-72 — Add availability APIs and reconnect catalog queries](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-72)
+
+- **Branch:** `SCRUM-72-add-availability-apis-and-recon`
+- **Commit:** [Add batch availability and catalog integration](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/b96b31b2b986ab46ffb71d598488484f24eb8159)
+- **Pull request:** [#21](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/21) — merged into `dev`.
+- **Deliverables:** `reservation-service/app/modules/reservations/availability.py`, `backend/app/modules/resources/availability_client.py`, `specs/scrum-72-batch-availability.md`.
+- **Key contributions:** Added batch availability checks and connected both catalog paths to Reservation-service data. Preserved filters, sorting, counts, and pagination while avoiding one request per resource.
+
+#### [SCRUM-73 — Configure service startup and frontend routing](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-73)
+
+- **Branch:** `SCRUM-73-configure-service-startup-and-f`
+- **Commit:** [Configure service startup and routing](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/c62a5ee12270ffab6d0f6ee96bdc1584c7f653ab)
+- **Pull request:** [#33](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/33) — merged into `dev`.
+- **Deliverables:** `docker-compose.yml`, `frontend/proxy.ts`, `reservation-service/app/core/health.py`.
+- **Key contributions:** Added Reservation health checks, Compose startup, and frontend routing. Coordinated booking writes and catalog availability so both use the selected reservation storage.
+
+#### [SCRUM-74 — Verify extraction and document service startup](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-74)
+
+- **Branch:** `SCRUM-74-verify-extraction-and-document-`
+- **Commit:** [Verify service integration and document startup](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/96f8f6a20b9a5ecdf501034746d22794c8d91bb0)
+- **Pull request:** [#34](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/34) — merged into `dev`.
+- **Deliverables:** `reservation-service/integration/test_frontend_routing.py`, `reservation-service/ci/verify.py`, `reservation-service/README.md`.
+- **Key contributions:** Added concurrent booking and routing checks, blocked legacy booking writes after switching services, and added service tests to CI. Documented startup and the fresh-data demo switch; existing backend bookings are not copied into the service.
+
+### Bidhan Paudel - No-Show Recovery
+
+> I implemented automatic release of unused room reservations, added the scheduled worker, and tested deadline handling, retries, restart recovery, and released-slot availability.
+
+#### [SCRUM-75 — Find room reservations past the check-in deadline](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-75)
+
+- **Branch:** `SCRUM-75-find-room-reservations-past-the`
+- **Commit:** [Find overdue room reservations](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/65ecf01175df363980c0a0f9685653fd3109a3ac)
+- **Pull request:** [#12](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/12) — merged into `dev`.
+- **Deliverables:** `reservation-service/app/modules/reservations/overdue.py`, `reservation-service/tests/test_service.py`.
+- **Key contributions:** Added a query for unchecked-in confirmed rooms at or past their stored deadline. Tested that equipment, checked-in, cancelled, and already-processed reservations are excluded.
+
+#### [SCRUM-76 — Implement atomic no-show release](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-76)
+
+- **Branch:** `SCRUM-76-implement-atomic-no-show-releas`
+- **Commit:** [Release no-shows atomically](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/49a36b0871b52346705ac1be0f3ad48f6d5fb180)
+- **Pull request:** [#19](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/19) — merged into `dev`.
+- **Deliverables:** `reservation-service/app/modules/reservations/no_show.py`, `reservation-service/tests/test_service.py`.
+- **Key contributions:** Implemented the NO_SHOW transition and allocation release in one transaction. Preserved history and timestamps across retries, with tests for rollback, concurrent processing, and check-in races.
+
+#### [SCRUM-77 — Add the scheduled no-show worker](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-77)
+
+- **Branch:** `SCRUM-77-add-the-scheduled-no-show-worke`
+- **Commit:** [Add the scheduled no-show worker](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/404b23daf6490aebfc85eb6e4d80445bce34a332)
+- **Pull request:** [#22](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/22) — merged into `dev`.
+- **Deliverables:** `reservation-service/app/worker.py`, `reservation-service/tests/test_worker.py`, `docker-compose.yml`.
+- **Key contributions:** Added a separate worker that polls every 30 seconds and continues after individual processing failures. Added Compose configuration and tests for overdue release and recovery after restart.
+
+#### [SCRUM-78 — Show no-show status and released availability](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-78)
+
+- **Branch:** `SCRUM-78-show-no-show-status-and-release`
+- **Commit:** [Verify no-show history and released availability](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/de93a19aafce33dd4df35a238e4a3a98d3e5b22e)
+- **Pull request:** [#29](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/29) — merged into `dev`.
+- **Deliverables:** `frontend/src/features/reservations/MyReservationsPage.test.tsx`, `reservation-service/tests/test_history_integration.py`, `reservation-service/integration/test_backend_integration.py`.
+- **Key contributions:** Added tests showing no-show bookings remain visible in My Reservations and stored history. Verified that the released slot appears available in the catalog and can be booked again.
+
+#### [SCRUM-79 — Test no-show timing and recovery](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-79)
+
+- **Branch:** `SCRUM-79-test-no-show-timing-and-recover`
+- **Commit:** [Test no-show deadline and retry behavior](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/bf585c95ae81726bc645f56f2ceda37204790842)
+- **Pull request:** [#31](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/31) — merged into `dev`.
+- **Deliverables:** `reservation-service/tests/test_service.py`.
+- **Key contributions:** Added worker tests for the exact deadline, repeated processing, and equipment exclusion. Reused the existing release, restart, and check-in race tests to verify recovery without duplicate transitions.
+
+### Kritagya Shrestha - Personal Reservations and Cancellation
+
+> I added personal reservation history and cancellation APIs, built the My Reservations page, and tested ownership, cancellation rules, and rebooking released slots.
+
+#### [SCRUM-60 — Add the personal reservations endpoint](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-60)
+
+- **Branch:** `SCRUM-60-add-the-personal-reservations-e`
+- **Commit:** [Add personal reservation history](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/585ec74d24541ad84fa31ddd91ce78d83ca27407)
+- **Pull request:** [#15](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/15) — merged into `dev`.
+- **Deliverables:** `reservation-service/app/modules/reservations/service.py`, `reservation-service/app/modules/reservations/schemas.py`, `reservation-service/tests/test_api.py`, and `reservation-service/tests/test_personal_schemas.py`.
+- **Key contributions:** Added an endpoint for students to view only their own reservations, including cancelled and no-show history. Included resource details, booking times, and status.
+
+#### [SCRUM-61 — Implement reservation cancellation and allocation release](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-61)
+
+- **Branch:** `SCRUM-61-implement-reservation-cancellat`
+- **Commit:** [Implement cancellation and allocation release](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/94e2a256f63dc8d07b22c24da8c4caa692b5c2e4)
+- **Pull request:** [#18](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/18) — merged into `dev`.
+- **Deliverables:** `reservation-service/app/modules/reservations/service.py`, `reservation-service/app/modules/reservations/router.py`, `reservation-service/tests/test_service.py`.
+- **Key contributions:** Implemented owner-only cancellation for future confirmed bookings. Cancellation records timestamps and releases the allocation in one transaction while keeping the reservation history.
+
+#### [SCRUM-62 — Build the My Reservations page](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-62)
+
+- **Branch:** `SCRUM-62-build-the-my-reservations-page`
+- **Commit:** [Build the My Reservations page](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/294b549531b01be43c1ef0e56f833115e0df0fc6)
+- **Pull request:** [#20](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/20) — merged into `dev`.
+- **Deliverables:** `frontend/src/features/reservations/MyReservationsPage.tsx`, `frontend/src/features/reservations/ReservationCard.tsx`, `frontend/src/features/reservations/eligibility.ts`.
+- **Key contributions:** Built the My Reservations page with booking details, loading, empty, and error states. Added cancellation controls for eligible reservations.
+
+#### [SCRUM-63 — Add cancellation confirmation and feedback](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-63)
+
+- **Branch:** `SCRUM-63-add-cancellation-confirmation-a`
+- **Commit:** [Add cancellation confirmation and feedback](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/037c17940c1727f701f1e022ab915d7e06717e73)
+- **Pull request:** [#27](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/27) — merged into `dev`.
+- **Deliverables:** `frontend/src/features/reservations/ReservationCard.tsx`, `frontend/src/features/reservations/MyReservationsPage.test.tsx`.
+- **Key contributions:** Added cancellation confirmation, duplicate-submit protection, and success and error messages. Refreshed the list after cancellation and kept valid sessions signed in during service outages.
+
+#### [SCRUM-64 — Test reservation privacy and cancellation](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-64)
+
+- **Branch:** `SCRUM-64-test-reservation-privacy-and-ca`
+- **Commit:** [Test reservation privacy and cancellation](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/732aa6a8391816e37e5eaaab6a939c3e9daf4861)
+- **Pull request:** [#30](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/30) — merged into `dev`.
+- **Deliverables:** `reservation-service/tests/test_service.py`, `reservation-service/integration/test_personal_reservations_integration.py`.
+- **Key contributions:** Added tests for rejected cancellation requests, transaction rollback, and rebooking a cancelled slot. Verified that invalid attempts preserve records and successful cancellation releases the allocation.
+
+### Puspa Raj Bhattarai - Room QR Check-In
+
+> I added check-in storage, generated simulated room QR codes, implemented the check-in API and React page, and tested ownership, timing, repeat scans, and concurrency.
+
+#### [SCRUM-65 — Add reservation check-in timestamp storage](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-65)
+
+- **Branch:** `SCRUM-65-add-reservation-check-in-timest`
+- **Commit:** [Add check-in storage and migration](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/ff28813bdb0f598ad30e618463404e81c222111c)
+- **Pull request:** [#13](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/13) — merged into `dev`.
+- **Deliverables:** `reservation-service/app/models/check_in.py`, `reservation-service/alembic/versions/0002_checkin_storage.py`, `reservation-service/tests/test_migrations.py`.
+- **Key contributions:** Added check-in storage and a migration that preserves existing service bookings. Enforced one check-in record per reservation and retained the original successful timestamp.
+
+#### [SCRUM-66 — Generate and validate simulated room QR codes](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-66)
+
+- **Branch:** `SCRUM-66-generate-and-validate-simulated`
+- **Commit:** [Generate and validate room QR codes](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/76b6066e88cd38460dc4d010095350424ef9751e)
+- **Pull request:** [#24](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/24) — merged into `dev`.
+- **Deliverables:** `reservation-service/app/modules/reservations/qr.py`, `reservation-service/tests/test_qr.py`.
+- **Key contributions:** Implemented simulated room QR payloads and SVG generation. Added validation for malformed codes, invalid room IDs, and scans for the wrong room.
+
+#### [SCRUM-67 — Implement the authenticated room check-in endpoint](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-67)
+
+- **Branch:** `SCRUM-67-implement-the-authenticated-roo`
+- **Commit:** [Implement authenticated room check-in](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/8b55545e88851f87f5d967cd24a175a6985132f0)
+- **Pull request:** [#25](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/25) — merged into `dev`.
+- **Deliverables:** `reservation-service/app/modules/reservations/service.py`, `reservation-service/app/modules/reservations/router.py`, `specs/scrum-67-room-check-in-api.md`.
+- **Key contributions:** Implemented owner-only room check-in within the 15-minute window, recording the timestamp and ACTIVE status together. Repeat scans return the original timestamp, and check-in coordinates with no-show processing to protect the allocation.
+
+#### [SCRUM-68 — Build the room QR check-in interaction](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-68)
+
+- **Branch:** `SCRUM-68-build-the-room-qr-check-in-inte`
+- **Commit:** [Build the room check-in page](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/7cf4d3aaf1fae0e9c3e7a7873a84f3d4efe70909)
+- **Pull request:** [#28](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/28) — merged into `dev`.
+- **Deliverables:** `frontend/src/features/reservations/CheckInPage.tsx`, `frontend/src/features/reservations/CheckInPage.test.tsx`, `frontend/src/features/reservations/api.ts`.
+- **Key contributions:** Built the React interaction for submitting a simulated QR scan and displaying its result and timestamp. Added duplicate-submit protection, focus handling, and updated reservation status.
+
+#### [SCRUM-69 — Test room check-in rules and concurrency](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-69)
+
+- **Branch:** `SCRUM-69-test-room-check-in-rules-and-co`
+- **Commit:** [Add live check-in and consistency tests](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/80f17cad7296f4cf697a178f8f76f8ebe426c139)
+- **Pull request:** [#32](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/32) — merged into `dev`.
+- **Deliverables:** `reservation-service/integration/test_backend_integration.py`, `reservation-service/tests/test_service.py`, `specs/scrum-69-check-in-test-coverage.md`.
+- **Key contributions:** Added live tests for first check-in, late repeat scans, ownership, and suspended accounts, plus three database consistency tests. Documented how these additions build on SCRUM-67's boundary and concurrency coverage.
+
+### Abinash Ghimire - Waitlist Service
+
+> I built the Waitlist service, added its database storage and APIs, connected the React join and leave controls, and tested queue ordering, duplicate requests, and service failures.
+
+All five tasks below are **Done in Jira** and have merged pull requests into `dev`.
+
+#### [SCRUM-80 — Create and configure the Waitlist service](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-80)
+
+- **Branch:** `SCRUM-80-create-and-configure-the-waitlist`
+- **Commit:** [Set up the Waitlist service](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/0f02df7e47dafe0477a3b8b445811075c154fa81)
+- **Pull request:** [#14](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/14) — merged into `dev`.
+- **Deliverables:** `waitlist/app/config.py`, `waitlist/app/auth.py`, `waitlist/app/health.py`, and `waitlist/Dockerfile`.
+- **Key contributions:** Created a FastAPI service with environment settings, Docker setup, and health checks. Connected it to the backend to verify the signed-in student's account and return a retryable error when the backend is unavailable.
+
+#### [SCRUM-81 — Add waitlist storage and queue constraints](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-81)
+
+- **Branch:** `SCRUM-81-add-waitlist-storage-and-queue-`
+- **Commit:** [Add waitlist storage and queue rules](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/4d0890b3458cf672e91b0eb5596197416d167350)
+- **Pull request:** [#17](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/17) — merged into `dev`.
+- **Deliverables:** `waitlist/app/models/waitlist_entry.py`, `waitlist/app/repository.py`, and `waitlist/alembic/versions/0001_waitlist_storage.py`.
+- **Key contributions:** Added the waitlist model and migration, with database protection against duplicate active entries. Defined queues by resource and exact time interval, ordered by join time and entry ID.
+
+#### [SCRUM-82 — Implement waitlist join, list, and leave endpoints](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-82)
+
+- **Branch:** `SCRUM-82-waitlist-join-list-and-leave-endpoints`
+- **Commit:** [Implement waitlist APIs](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/d1935f851da9fbe56081f295164f96c1556d1816)
+- **Pull request:** [#26](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/26) — merged into `dev`.
+- **Deliverables:** `waitlist/app/router.py`, `waitlist/app/service.py`, `waitlist/app/service_clients.py`, and `waitlist/tests/test_endpoints.py`.
+- **Key contributions:** Implemented authenticated join, list, and leave endpoints with resource, availability, and booking-limit checks. Students can see and cancel only their own entries; leaving preserves history and updates queue positions.
+
+#### [SCRUM-83 — Build waitlist controls and position displays](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-83)
+
+- **Branch:** `SCRUM-83-build-waitlist-controls-and-pos`
+- **Commit:** [Build React waitlist controls](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/48782a2d15b9decf5734ac8322d980c37b4bd932)
+- **Pull request:** [#35](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/35) — merged into `dev`.
+- **Deliverables:** `frontend/src/features/waitlists/MyWaitlistsPage.tsx`, `JoinWaitlistForm.tsx`, `waitlists.test.tsx`, and `frontend/proxy.ts`.
+- **Key contributions:** Built the My Waitlists page with join and leave controls, queue positions, and links from resource and booking pages. Added duplicate-submit protection, refreshed positions after changes, and kept students signed in during temporary service outages.
+
+#### [SCRUM-84 — Test waitlist validation and queue behavior](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-84)
+
+- **Branch:** `SCRUM-84-test-waitlist-validation`
+- **Commit:** [Add waitlist regression tests and booking retry fix](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/b69f38e4fafb0291a214cd0fea5d6fb686fe44a6)
+- **Pull request:** [#36](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/36) — merged into `dev`.
+- **Deliverables:** `waitlist/tests/test_waitlist_http_concurrency.py`, `test_waitlist_api_contract.py`, `test_waitlist_policy_boundaries.py`, and `specs/scrum-84-waitlist-verification.md`.
+- **Key contributions:** Tested concurrent duplicate joins, queue ordering, ownership, cancellation history, booking limits, and dependency failures. Integration testing also exposed a booking deadlock, which I fixed with one bounded retry and regression tests.
+
+#### Testing and Integration
+
+The [October 30 verification results](specs/scrum-84-waitlist-verification.md) record **211 Waitlist, 519 backend, 239 Reservation-service, and 189 frontend tests passed**, plus 15 isolated Compose integration checks. The Python and Compose suites reported no skips. These are recorded sprint results; this README update did not rerun them. Joining a waitlist does not reserve or hold a resource; automatic offers are still future work.
+
+The 25 task commits and merged PR records are dated before the October 30 sprint cutoff. This README update was prepared after the sprint. The parent stories SCRUM-8, SCRUM-9, SCRUM-26, SCRUM-44, and SCRUM-53 were still To Do when checked and need review before closure.
+
+## Sprint 2 Burn-Up Chart
+
+![Sprint 2 burn-up chart, October 14–30, 2026](images/sprint2%20burnup.png)
+
+**Sprint dates:** October 14–30, 2026.
+
+The sprint scope stayed at **50 story points**, and completed work reached **50 points by the planned sprint end**. Progress increased throughout the sprint, with a larger rise on the final day. The red scope line stayed flat, showing that the total estimated scope remained unchanged.
+
+## Next Steps for Sprint 3
+
+These are proposed next steps for team planning; Sprint 3 tickets and ownership have not been assigned yet.
+
+### Niraj Bhattarai
+
+- Improve Reservation-service reliability and add repeatable load tests for booking and availability.
+- Test local backend replicas under high and low demand, measuring response times and resource use.
+- Keep service startup instructions and CI checks current as the remaining features are integrated.
+
+### Bidhan Paudel
+
+- Add suggestions for available alternatives that match the requested category, capacity, and features.
+- Test matching against existing availability filters so suggested resources meet the student's requirements.
+- Extend no-show recovery tests as the team connects released slots to waitlist offers.
+
+### Kritagya Shrestha
+
+- Agree on reservation caps and fairness rules with the team, then apply them to bookings and offer claims.
+- Test that cancellation, retries, and competing claims preserve correct reservation history and allocations.
+- Improve the My Reservations page as offers and other reservation states are added.
+
+### Puspa Raj Bhattarai
+
+- Extend administrator resource-management controls for maintenance, retirement, and other inventory changes.
+- Add permission tests so students cannot perform administrator actions.
+- Add browser coverage for room check-in and verify how inventory changes affect existing reservations.
+
+### Abinash Ghimire
+
+- Work with the team to define and implement offers when a waitlisted resource becomes available, including expiry and accept/decline behavior.
+- Add tests for competing offer claims, direct bookings, and retries once the offer rules are agreed.
+- Add a browser test for the join/list/leave flow and update README contribution entries as each task is completed.
+
+## Sprint 2 Waitlist Demo
+
+Use the integrated `dev` code and the [Reservation-service startup instructions](reservation-service/README.md#frontend-routing-and-coordinated-cutover). Booking and waitlist validation must use the same Reservation storage.
+
+1. Book a future slot, then use another student account to join the waitlist for that exact resource and interval.
+2. Join with a third student and show the two students' queue positions and separate personal lists.
+3. Have the first waiting student leave, refresh the second student's list, and show the updated position.
+4. Explain that joining records interest; it does not create a reservation or automatically offer the released slot.
 
 ## Testing and CI
 
