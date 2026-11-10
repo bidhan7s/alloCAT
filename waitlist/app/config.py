@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import AnyHttpUrl, Field, TypeAdapter, ValidationError, field_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, TypeAdapter, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.engine import make_url
@@ -14,13 +14,28 @@ class Settings(BaseSettings):
     backend_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
     reservation_api_url: str = "http://localhost:8002"
     reservation_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+    internal_token: SecretStr | None = None
 
     model_config = SettingsConfigDict(
         env_prefix="WAITLIST_",
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
+
+    @field_validator("internal_token", mode="before")
+    @classmethod
+    def validate_internal_token(cls, value: object) -> object:
+        if value is None or value == "":
+            return None
+        token = value.get_secret_value() if isinstance(value, SecretStr) else value
+        if not isinstance(token, str) or not 32 <= len(token) <= 128 or any(
+            character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+            for character in token
+        ):
+            raise ValueError("must contain 32–128 URL-safe random characters")
+        return value
 
     @field_validator("database_url")
     @classmethod

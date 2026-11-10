@@ -36,6 +36,12 @@ services:
     build: ./reservation-service
     environment:
       DATABASE_URL: postgresql+psycopg://${RESERVATION_POSTGRES_USER:-allocat_reservation}:${RESERVATION_POSTGRES_PASSWORD:-reservation_dev_only}@reservation-db:5432/${RESERVATION_POSTGRES_DB:-allocat_reservations}
+      BACKEND_API_URL: http://backend:8000
+      BACKEND_INTERNAL_TOKEN: ${BACKEND_INTERNAL_TOKEN:-}
+      WAITLIST_API_URL: http://waitlist:8001
+      WAITLIST_INTERNAL_TOKEN: ${WAITLIST_INTERNAL_TOKEN:-}
+      BACKEND_TIMEOUT_SECONDS: ${RESERVATION_BACKEND_TIMEOUT_SECONDS:-2}
+      WAITLIST_TIMEOUT_SECONDS: ${RESERVATION_WAITLIST_TIMEOUT_SECONDS:-2}
     command: ["python", "-m", "app.worker"]
     depends_on:
       reservation-migrate:
@@ -47,6 +53,10 @@ services:
       DATABASE_URL: postgresql+psycopg://${RESERVATION_POSTGRES_USER:-allocat_reservation}:${RESERVATION_POSTGRES_PASSWORD:-reservation_dev_only}@reservation-db:5432/${RESERVATION_POSTGRES_DB:-allocat_reservations}
       BACKEND_API_URL: http://backend:8000
       BACKEND_TIMEOUT_SECONDS: ${RESERVATION_BACKEND_TIMEOUT_SECONDS:-2}
+      BACKEND_INTERNAL_TOKEN: ${BACKEND_INTERNAL_TOKEN:-}
+      WAITLIST_API_URL: http://waitlist:8001
+      WAITLIST_INTERNAL_TOKEN: ${WAITLIST_INTERNAL_TOKEN:-}
+      WAITLIST_TIMEOUT_SECONDS: ${RESERVATION_WAITLIST_TIMEOUT_SECONDS:-2}
       RESERVATION_MAX_DURATION_MINUTES: ${RESERVATION_MAX_DURATION_MINUTES:-120}
       RESERVATION_ADVANCE_DAYS: ${RESERVATION_ADVANCE_DAYS:-7}
     ports: ["${RESERVATION_PORT:-8002}:8000"]
@@ -66,6 +76,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-allocat}:${POSTGRES_PASSWORD:-allocat_dev_only}@db:5432/${POSTGRES_DB:-allocat}
       JWT_SECRET: ${JWT_SECRET:-}
+      BACKEND_INTERNAL_TOKEN: ${BACKEND_INTERNAL_TOKEN:-}
       CATALOG_AVAILABILITY_SOURCE: ${RESERVATION_ROUTING_SOURCE:-backend}
       RESERVATION_API_URL: http://reservation:8000
       PYTHONPATH: /app
@@ -89,6 +100,7 @@ services:
       WAITLIST_BACKEND_TIMEOUT_SECONDS: ${WAITLIST_BACKEND_TIMEOUT_SECONDS:-2}
       WAITLIST_RESERVATION_API_URL: ${WAITLIST_RESERVATION_API_URL:-http://reservation:8000}
       WAITLIST_RESERVATION_TIMEOUT_SECONDS: ${WAITLIST_RESERVATION_TIMEOUT_SECONDS:-2}
+      WAITLIST_INTERNAL_TOKEN: ${WAITLIST_INTERNAL_TOKEN:-}
     ports: ["${WAITLIST_PORT:-8001}:8001"]
     depends_on:
       db: { condition: service_healthy }

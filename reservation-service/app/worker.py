@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.modules.reservations.no_show import mark_no_show
 from app.modules.reservations.overdue import find_overdue_checkins
@@ -63,5 +64,12 @@ def run_no_show_loop(
         wait(max(0.0, interval_seconds - elapsed_seconds))
 
 
-if __name__ == "__main__":
+def main() -> None:
+    settings = get_settings()
+    if settings.backend_internal_token is None or settings.waitlist_internal_token is None:
+        raise RuntimeError("BACKEND_INTERNAL_TOKEN and WAITLIST_INTERNAL_TOKEN are required for startup")
     run_no_show_loop(SessionLocal)
+
+
+if __name__ == "__main__":
+    main()

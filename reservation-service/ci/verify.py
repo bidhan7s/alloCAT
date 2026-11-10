@@ -63,10 +63,12 @@ def main():
         **os.environ, "PYTHONPATH": "", "APP_ENV": "test",
         "PYTHONDONTWRITEBYTECODE": "1",
     }
+    backend_token, waitlist_token = secrets.token_urlsafe(48), secrets.token_urlsafe(48)
     # Both apps have an 'app' package: run them in separate processes/directories.
     unit_env = {**base_env, "DATABASE_URL": str_url(url),
+                "BACKEND_INTERNAL_TOKEN": backend_token, "WAITLIST_INTERNAL_TOKEN": waitlist_token,
                 "MIGRATION_TEST_DATABASE_URL": str_url(url)}
-    run(["-m", "unittest", "discover", "-s", "tests", "-v"], SERVICE, unit_env)
+    run(["-m", "pytest", "tests", "-q"], SERVICE, unit_env)
 
     engine = create_engine(url, isolation_level="AUTOCOMMIT")
     try:
@@ -84,11 +86,13 @@ def main():
     reservation_url = str_url(url.set(database="reservations_integration"))
     backend_env = {
         **base_env, "DATABASE_URL": backend_url, "JWT_SECRET": secrets.token_urlsafe(48),
+        "BACKEND_INTERNAL_TOKEN": backend_token,
         "CATALOG_AVAILABILITY_SOURCE": "reservation_service",
         "RESERVATION_API_URL": "http://127.0.0.1:8002",
     }
     reservation_env = {
         **base_env, "DATABASE_URL": reservation_url, "BACKEND_API_URL": "http://127.0.0.1:8000",
+        "BACKEND_INTERNAL_TOKEN": backend_token, "WAITLIST_INTERNAL_TOKEN": waitlist_token,
     }
     reservation_env.pop("JWT_SECRET", None)
     run(["-m", "alembic", "upgrade", "head"], ROOT, backend_env)

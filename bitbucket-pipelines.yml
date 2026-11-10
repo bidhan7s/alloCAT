@@ -29,6 +29,7 @@ pipelines:
         script:
           - pip install -r backend/requirements.lock
           - export JWT_SECRET=$(python -c 'import secrets; print(secrets.token_urlsafe(48))')
+          - export BACKEND_INTERNAL_TOKEN=$(python -c 'import secrets; print(secrets.token_urlsafe(48))')
           - cd backend
           - ruff check .
           - pytest
@@ -38,6 +39,7 @@ pipelines:
         caches: [pip]
         script:
           - pip install -r waitlist/requirements.lock
+          - export WAITLIST_INTERNAL_TOKEN=$(python -c 'import secrets; print(secrets.token_urlsafe(48))')
           - cd waitlist
           - ruff check .
           - pytest
@@ -60,6 +62,8 @@ pipelines:
           - pip install -r backend/requirements.lock
           - export DATABASE_URL=postgresql+psycopg://allocat:allocat_ci@localhost:5432/allocat
           - export JWT_SECRET=$(python -c 'import secrets; print(secrets.token_urlsafe(48))')
+          - export BACKEND_INTERNAL_TOKEN=$(python -c 'import secrets; print(secrets.token_urlsafe(48))')
+          - export WAITLIST_INTERNAL_TOKEN=$(python -c 'import secrets; print(secrets.token_urlsafe(48))')
           - alembic upgrade head
           - cd backend
           - MIGRATION_TEST_DATABASE_URL="$DATABASE_URL" pytest
