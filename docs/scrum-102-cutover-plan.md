@@ -42,3 +42,44 @@ docker compose exec -T reservation-db sh -c \
 Check that both dump files exist, are non-empty, and are readable by the
 designated restore operator before any import work. These commands are
 documentation only and have not been run.
+
+## Import validation
+
+### Record before import
+
+Use read-only SQL in both database containers to record source and target
+baselines before any import:
+
+- Record migration revisions and total row counts for reservations, allocations,
+  and check-ins in each database. Check whether each table exists first; record
+  absent tables as absent rather than querying them (the old database has no
+  `check_ins` table locally).
+- Record reservation and allocation ID sets, statuses, links, resource IDs,
+  start/end timestamps, other timestamps, and `released_at` values in the old
+  backend database.
+- Record the target Reservation database's empty or existing ID sets and
+  corresponding values.
+- Record Waitlist row counts and IDs in the main `allocat` database, and record
+  whether `waitlist_alembic_version` and `waitlist_entries` exist. Keep Waitlist
+  data in the main database; the target Reservation database is not its store.
+
+### Compare after import
+
+Using read-only SQL, compare the recorded baselines with the target:
+
+- Counts and ID sets for reservations, allocations, and check-ins.
+- Each reservation-to-allocation link, including matching resource IDs and
+  start/end timestamps.
+- Statuses, timestamps, `released_at` values, and other imported values.
+- Waitlist counts and IDs in the main `allocat` database, with its missing-table
+  state explicitly reported if it remains missing.
+
+Use ordered, set-based comparisons or exported read-only query results. Confirm
+that every imported allocation has exactly one matching reservation and matching
+resource and interval fields. Do not use `INSERT`, `UPDATE`, `DELETE`,
+sequence-reset commands, migrations, seed commands, or any other write
+operation during validation.
+
+The six historical `CONFIRMED` bookings with unreleased allocations remain an
+**unresolved decision**; record and compare that state without deciding or
+changing it.
