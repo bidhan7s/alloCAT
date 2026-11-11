@@ -35,3 +35,12 @@ All six reservations use resource `26`, have status `CONFIRMED`, and have an unr
 | 6 | 6 | 2026-11-03 19:30 | 2026-11-03 21:00 |
 
 No reservation had a missing allocation. There were zero conflicting pairs among unreleased allocations, and zero unreleased bookings current or future at the inspection time.
+
+## Import compatibility
+
+- The `reservations` and `resource_allocations` tables have matching columns and types in both databases.
+- All six reservation/allocation pairs match on reservation ID, allocation `reservation_id`, resource ID, and start/end times.
+- Preserving IDs `1–6` requires explicit identity-value insertion; the target identity sequences must then be advanced.
+- The allocation composite foreign key requires its reservation ID, resource ID, and start/end times to match the reservation.
+- The target database does not verify backend-owned `user_id` or `resource_id` records.
+- **Unresolved decision:** the six historical bookings are `CONFIRMED` with unreleased allocations. No disposition has been decided.
