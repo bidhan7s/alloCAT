@@ -100,3 +100,11 @@ bookings with unreleased allocations. Keep Waitlist data in the old
    advance the target identity sequences.
 5. Validate counts, IDs, links, values, timestamps, and Waitlist data before
    reopening writes.
+
+## Rollback
+
+If the import fails or post-import checks do not match, keep all booking and
+Waitlist writes paused and stop the cutover. If changes were committed in the
+Reservation database, restore it from its pre-import backup. Verify its
+original counts and IDs before restarting services. Leave the old backend
+database and its Waitlist data untouched throughout rollback.
