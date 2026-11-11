@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from app.auth import router as auth_router
 from app.config import get_settings
 from app.health import router as health_router
+from app.internal_router import router as internal_waitlist_router
 from app.router import router as waitlist_router
 
 
@@ -19,4 +20,4 @@ app = FastAPI(title="Allocat Waitlist Service", version="0.1.0", lifespan=lifesp
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(waitlist_router)
-
+app.include_router(internal_waitlist_router)
