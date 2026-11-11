@@ -83,3 +83,20 @@ operation during validation.
 The six historical `CONFIRMED` bookings with unreleased allocations remain an
 **unresolved decision**; record and compare that state without deciding or
 changing it.
+
+## Planned import order
+
+Before import, decide the disposition of the six historical `CONFIRMED`
+bookings with unreleased allocations. Keep Waitlist data in the old
+`allocat` database.
+
+1. Pause all booking and Waitlist writes, then back up both databases.
+2. Check the target Reservation database for reservation and allocation ID
+   collisions. If any exist, stop and get a reconciliation decision; do not
+   silently renumber or discard records.
+3. Copy reservations before their allocations, preserving IDs, timestamps,
+   statuses, and release values.
+4. Copy each allocation with its preserved ID and reservation link, then
+   advance the target identity sequences.
+5. Validate counts, IDs, links, values, timestamps, and Waitlist data before
+   reopening writes.
