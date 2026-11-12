@@ -3,9 +3,18 @@
 from collections.abc import Mapping
 
 from sqlalchemy import text
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, Engine
 
-from app.legacy_booking_comparison import ALLOCATION_FIELDS, RESERVATION_FIELDS
+from app.legacy_booking_comparison import (
+    ALLOCATION_FIELDS,
+    RESERVATION_FIELDS,
+    compare_legacy_booking,
+)
+from app.legacy_booking_reader import (
+    list_legacy_reservation_ids,
+    load_legacy_booking,
+    load_target_booking,
+)
 
 
 def copy_legacy_booking(
@@ -33,3 +42,33 @@ def copy_legacy_booking(
         ),
         allocation_values,
     )
+
+
+def copy_missing_legacy_bookings(
+    source_connection: Connection, target_engine: Engine,
+) -> dict[str, int]:
+    """Copy missing pairs one target transaction at a time; stop on mismatches."""
+    counts = {"copied": 0, "skipped": 0}
+    for reservation_id in list_legacy_reservation_ids(source_connection):
+        reservation, allocation = load_legacy_booking(source_connection, reservation_id)
+        with target_engine.begin() as target_connection:
+            target_reservation, target_allocation = load_target_booking(
+                target_connection, reservation_id, allocation["id"],
+            )
+            result = compare_legacy_booking(
+                reservation, allocation, target_reservation, target_allocation,
+            )
+            status = result["status"]
+            if status == "missing":
+                copy_legacy_booking(target_connection, reservation, allocation)
+                outcome = "copied"
+            elif status == "identical":
+                outcome = "skipped"
+            else:
+                raise ValueError(
+                    f"Reservation {reservation_id} is {status}: "
+                    f"missing rows {result['missing_rows']}; "
+                    f"differing fields {result['differing_fields']}"
+                )
+        counts[outcome] += 1
+    return counts
