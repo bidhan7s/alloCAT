@@ -3,6 +3,8 @@
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from app.legacy_booking_comparison import compare_legacy_booking
+
 
 def list_legacy_reservation_ids(connection: Connection) -> list[int]:
     """Return source reservation IDs in ascending order."""
@@ -85,4 +87,23 @@ def load_target_booking(
     return (
         dict(reservation) if reservation is not None else None,
         dict(allocation) if allocation is not None else None,
+    )
+
+
+def classify_legacy_booking(
+    source_connection: Connection, target_connection: Connection, reservation_id: int,
+) -> dict[str, str | tuple[str, ...]]:
+    """Compare one source booking with its target rows without changing either database.
+
+    Missing source rows and a target allocation linked under another ID raise
+    the clear errors from the existing readers.
+    """
+    source_reservation, source_allocation = load_legacy_booking(
+        source_connection, reservation_id,
+    )
+    target_reservation, target_allocation = load_target_booking(
+        target_connection, reservation_id, source_allocation["id"],
+    )
+    return compare_legacy_booking(
+        source_reservation, source_allocation, target_reservation, target_allocation,
     )
