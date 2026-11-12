@@ -1,5 +1,7 @@
 // Client-side mirror of specs/reservation-rules.md; the backend stays
 // authoritative and its errors override these.
+import type { BookingRules } from "./api";
+
 export interface TimeSelection {
   date: string;
   startTime: string;
@@ -10,8 +12,7 @@ export interface TimeSelection {
 export type TimeFieldErrors = Partial<Record<"date" | "startTime" | "endTime", string>>;
 
 export const MIN_DURATION_MINUTES = 15;
-// Uses the backend defaults (RESERVATION_MAX_DURATION_MINUTES=120,
-// RESERVATION_ADVANCE_DAYS=7); the backend's 422 overrides if config changes.
+// Keep current callers working until the form supplies fetched booking rules.
 export const MAX_DURATION_MINUTES = 120;
 export const MAX_ADVANCE_DAYS = 7;
 
@@ -53,6 +54,11 @@ export function withDuration(selection: TimeSelection, minutes: number): TimeSel
 export function validateTimeSelection(
   selection: TimeSelection,
   now: Date = new Date(),
+  rules: BookingRules = {
+    minimumDurationMinutes: MIN_DURATION_MINUTES,
+    maximumDurationMinutes: MAX_DURATION_MINUTES,
+    advanceDays: MAX_ADVANCE_DAYS,
+  },
 ): TimeFieldErrors {
   const errors: TimeFieldErrors = {};
   if (!selection.date) errors.date = "Choose a date.";
@@ -73,14 +79,14 @@ export function validateTimeSelection(
     errors.endTime = "End time must be after the start time.";
   } else {
     const minutes = (end.getTime() - start.getTime()) / 60000;
-    if (minutes < MIN_DURATION_MINUTES) {
-      errors.endTime = "Reservations are at least 15 minutes.";
-    } else if (minutes > MAX_DURATION_MINUTES) {
-      errors.endTime = "Reservations are at most 2 hours.";
+    if (minutes < rules.minimumDurationMinutes) {
+      errors.endTime = `Reservations are at least ${rules.minimumDurationMinutes} minutes.`;
+    } else if (minutes > rules.maximumDurationMinutes) {
+      errors.endTime = `Reservations are at most ${rules.maximumDurationMinutes} minutes.`;
     }
   }
-  if (start.getTime() - now.getTime() > MAX_ADVANCE_DAYS * 24 * 60 * 60 * 1000) {
-    errors.date = "You can reserve up to 7 days ahead.";
+  if (start.getTime() - now.getTime() > rules.advanceDays * 24 * 60 * 60 * 1000) {
+    errors.date = `You can reserve up to ${rules.advanceDays} ${rules.advanceDays === 1 ? "day" : "days"} ahead.`;
   }
   return errors;
 }

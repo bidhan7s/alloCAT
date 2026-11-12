@@ -22,7 +22,23 @@ export const request: ApiRequest = async <T>(
 
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new ApiError(response.status, `HTTP_${response.status}`, readErrorMessage(response.status, body));
+    const detail = isRecord(body) && isRecord(body.detail) ? body.detail : {};
+    const fieldErrors = Array.isArray(detail.fieldErrors)
+      ? detail.fieldErrors.filter((entry): entry is FieldError =>
+        isRecord(entry) && typeof entry.field === "string"
+        && typeof entry.code === "string" && typeof entry.message === "string")
+      : [];
+    const details = isRecord(detail.details)
+      ? Object.fromEntries(Object.entries(detail.details).filter((entry): entry is [string, string] =>
+        typeof entry[1] === "string"))
+      : {};
+    throw new ApiError(
+      response.status,
+      typeof detail.code === "string" ? detail.code : `HTTP_${response.status}`,
+      readErrorMessage(response.status, body),
+      fieldErrors,
+      details,
+    );
   }
 
   return body as T;
@@ -146,5 +162,5 @@ function readErrorMessage(status: number, body: unknown): string {
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

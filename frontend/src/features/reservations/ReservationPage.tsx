@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import { useAccessToken } from "../../lib/session";
+import { useAuth } from "../auth/context";
 import { ReservationForm } from "./ReservationForm";
-import type { ReservationCreated } from "./api";
+import { getBookingRules, type BookingRules, type ReservationCreated } from "./api";
 import { formatTimeRange } from "./format";
 
 const confirmedChipClass =
@@ -51,13 +52,27 @@ export function ReservationPage() {
     );
   }
 
-  return <SelectedReservation key={`${resourceId}:${token ? "authed" : "anon"}`} resourceId={resourceId} resourceName={resourceName} />;
+  return <SelectedReservation key={`${resourceId}:${token}`} resourceId={resourceId} resourceName={resourceName} />;
 }
 
 function SelectedReservation({ resourceId, resourceName }: { resourceId: number; resourceName?: string }) {
+  const { request } = useAuth();
+  const [rules, setRules] = useState<BookingRules | null>(null);
+  const [rulesError, setRulesError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [created, setCreated] = useState<ReservationCreated | null>(null);
   const [repeat, setRepeat] = useState(false);
   const displayName = resourceName ?? `Resource ${resourceId}`;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getBookingRules(request, controller.signal).then((value) => {
+      if (!controller.signal.aborted) setRules(value);
+    }).catch(() => {
+      if (!controller.signal.aborted) setRulesError("Booking rules are unavailable. Please try again.");
+    });
+    return () => controller.abort();
+  }, [request, attempt]);
 
   return (
     <div className="space-y-6 break-words">
@@ -124,14 +139,23 @@ function SelectedReservation({ resourceId, resourceName }: { resourceId: number;
                 </button>
               </div>
             </section>
-          ) : (
+          ) : rules ? (
             <ReservationForm
+              rules={rules}
               resourceId={resourceId}
               resourceName={resourceName}
               onReserved={setCreated}
               focusOnMount={repeat}
             />
-          )}
+          ) : rulesError ? (
+            <div role="alert" className="rounded-md border border-error p-4">
+              <p>{rulesError}</p>
+              <button type="button" className={secondaryButtonClass} onClick={() => {
+                setRulesError("");
+                setAttempt((value) => value + 1);
+              }}>Retry booking rules</button>
+            </div>
+          ) : <p role="status">Loading booking rules...</p>}
         </div>
 
         <aside className="rounded-lg border border-on-surface/20 bg-surface p-6 shadow-sm">
@@ -141,14 +165,10 @@ function SelectedReservation({ resourceId, resourceName }: { resourceId: number;
               <strong className="text-primary">Rooms:</strong> check in within 15
               minutes of the start time or the reservation is released.
             </li>
-            <li>
-              <strong className="text-primary">Duration.</strong> Reservations run from 15
-              minutes up to 2 hours.
-            </li>
-            <li>
-              <strong className="text-primary">Plan ahead.</strong> You can reserve up to 7
-              days in advance.
-            </li>
+            {rules && <>
+              <li><strong className="text-primary">Duration.</strong> Reservations run from {rules.minimumDurationMinutes} to {rules.maximumDurationMinutes} minutes.</li>
+              <li><strong className="text-primary">Plan ahead.</strong> You can reserve up to {rules.advanceDays} {rules.advanceDays === 1 ? "day" : "days"} in advance.</li>
+            </>}
             <li>
               <strong className="text-primary">One reservation per slot.</strong> Overlapping
               requests cannot both succeed. If your time is taken, choose another time.

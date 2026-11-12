@@ -11,6 +11,7 @@ import { getReturnTo } from "./returnTo";
 const profile = { id: "1", name: "Alex", email: "alex@example.com", role: "student" as const };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
 const token = () => json({ accessToken: "test-token", tokenType: "bearer", expiresIn: 1800 });
+const rules = () => json({ minimumDurationMinutes: 15, maximumDurationMinutes: 120, advanceDays: 7 });
 const catalog = () => json({
   items: [],
   filters: { category: null, minCapacity: null, features: [], startTime: null, endTime: null, availableOnly: null },
@@ -123,7 +124,7 @@ function submitReservation() {
 }
 
 it.each(["student", "administrator"])("restores the reservation deep link for %s and removes the form on sign-out", async role => {
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(token()).mockResolvedValueOnce(json({ ...profile, role })));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(token()).mockResolvedValueOnce(json({ ...profile, role })).mockResolvedValueOnce(rules()));
   mount("/reserve?resourceId=4&name=Study%20room");
   submitLogin();
   await screen.findByRole("form", { name: "Reserve Study room" });
@@ -135,14 +136,15 @@ it.each(["student", "administrator"])("restores the reservation deep link for %s
 
 it.each([401, 403])("handles a reservation API %i consistently with the route session", async status => {
   const fetchMock = vi.fn().mockResolvedValueOnce(token()).mockResolvedValueOnce(json(profile))
+    .mockResolvedValueOnce(rules())
     .mockResolvedValueOnce(json({ detail: { code: status === 401 ? "INVALID_TOKEN" : "FORBIDDEN", message: "Request rejected.", fieldErrors: [] } }, status));
   vi.stubGlobal("fetch", fetchMock);
   mount("/reserve?resourceId=4&name=Study%20room");
   submitLogin();
   await screen.findByRole("form", { name: "Reserve Study room" });
   submitReservation();
-  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
-  expect(new Headers(fetchMock.mock.calls[2][1].headers).get("Authorization")).toBe("Bearer test-token");
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+  expect(new Headers(fetchMock.mock.calls[3][1].headers).get("Authorization")).toBe("Bearer test-token");
   if (status === 401) {
     await screen.findByRole("heading", { name: "Sign in" });
     expect(screen.queryByRole("navigation")).toBeNull();
@@ -158,15 +160,16 @@ it("does not let an old reservation 401 sign out a new session", async () => {
   let resolve!: (value: Response) => void;
   const fetchMock = vi.fn().mockImplementation(async () => catalog())
     .mockResolvedValueOnce(token()).mockResolvedValueOnce(json(profile))
+    .mockResolvedValueOnce(rules())
     .mockImplementationOnce(() => new Promise<Response>(done => { resolve = done; }))
     .mockResolvedValueOnce(json({ accessToken: "new-token", tokenType: "bearer", expiresIn: 1800 }))
-    .mockResolvedValueOnce(json(profile));
+    .mockResolvedValueOnce(json(profile)).mockResolvedValueOnce(rules());
   vi.stubGlobal("fetch", fetchMock);
   mount("/reserve?resourceId=4&name=Study%20room");
   submitLogin();
   await screen.findByRole("form", { name: "Reserve Study room" });
   submitReservation();
-  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
   fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
   await screen.findByRole("heading", { name: "Sign in" });
   submitLogin();

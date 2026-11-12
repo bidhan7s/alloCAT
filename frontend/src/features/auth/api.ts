@@ -1,8 +1,14 @@
 import { apiBaseUrl } from "../../api";
-import type { Credentials, FieldErrors, LoginResponse, Registration, User } from "./types";
+import type { Credentials, LoginResponse, Registration, User } from "./types";
 
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, message: string, public fieldErrors: FieldErrors = {}) {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+    public fieldErrors: Record<string, string> = {},
+    public details: Record<string, unknown> = {},
+  ) {
     super(message);
   }
 }
@@ -22,16 +28,20 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
   const body = await response.json().catch(() => null);
   if (!response.ok) {
     const detail = body?.detail;
-    const fields: FieldErrors = {};
+    const fields: Record<string, string> = {};
     for (const entry of Array.isArray(detail?.fieldErrors) ? detail.fieldErrors : []) {
-      if (["name", "email", "password", "confirmPassword"].includes(entry.field) && typeof entry.message === "string") {
-        fields[entry.field as keyof FieldErrors] = entry.message;
+      if (entry && typeof entry.field === "string" && typeof entry.message === "string") {
+        fields[entry.field] = entry.message;
       }
     }
+    const details = detail?.details && typeof detail.details === "object" && !Array.isArray(detail.details)
+      ? detail.details : {};
     const fallback = response.status === 401 ? "Please sign in again." : response.status === 403
       ? "You do not have permission to perform this action." : "Something went wrong. Please try again.";
-    throw new ApiError(response.status, detail?.code ?? "REQUEST_FAILED",
-      response.status >= 500 ? fallback : typeof detail === "string" ? detail : detail?.message ?? fallback, fields);
+    const code = typeof detail?.code === "string" && detail.code.trim() ? detail.code : "REQUEST_FAILED";
+    const message = typeof detail === "string" ? detail : detail?.message;
+    throw new ApiError(response.status, code,
+      response.status >= 500 || typeof message !== "string" || !message.trim() ? fallback : message, fields, details);
   }
   if (response.status === 204) return undefined as T;
   if (body === null) throw new ApiError(0, "INVALID_RESPONSE", "Something went wrong. Please try again.");

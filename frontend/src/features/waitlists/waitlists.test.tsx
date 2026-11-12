@@ -237,7 +237,8 @@ it("offers the requested interval after a booking conflict", async () => {
     code: "RESERVATION_CONFLICT", message: "This time is taken.", fieldErrors: [],
     details: { conflictingStart: entry.desiredStart, conflictingEnd: entry.desiredEnd },
   } }, 409)));
-  mount(vi.fn().mockResolvedValue({ items: [] }), "/reserve?resourceId=3&name=Study+Room", "student");
+  mount(vi.fn().mockResolvedValue({ minimumDurationMinutes: 15, maximumDurationMinutes: 120, advanceDays: 7 }), "/reserve?resourceId=3&name=Study+Room", "student");
+  await screen.findByRole("form", { name: "Reserve Study Room" });
   const localStart = new Date(tomorrow.getTime() - tomorrow.getTimezoneOffset() * 60_000).toISOString();
   fireEvent.change(screen.getByLabelText("Reservation date"), { target: { value: localStart.slice(0, 10) } });
   fireEvent.change(screen.getByLabelText("Start time"), { target: { value: "10:00" } });

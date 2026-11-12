@@ -1,16 +1,15 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, Ref } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError } from "../../api";
 import { useAuth } from "../auth/context";
 import { waitlistLink } from "../waitlists/api";
-import type { ReservationCreated } from "./api";
+import type { BookingRules, ReservationCreated } from "./api";
 import { createReservation } from "./api";
 import { formatTimeRange } from "./format";
 import { toLocalRange, validateTimeSelection, withDuration } from "./validation";
 import type { TimeFieldErrors, TimeSelection } from "./validation";
-import { MAX_DURATION_MINUTES, MIN_DURATION_MINUTES } from "./validation";
 
 const inputClass =
   "mt-1 block w-full rounded-md border border-on-surface/60 bg-surface px-3 py-2.5 text-base aria-invalid:border-error focus-visible:outline-primary-hover";
@@ -21,12 +20,11 @@ const primaryButtonClass =
 const presetButtonClass =
   "inline-flex min-h-11 items-center justify-center rounded-md border border-primary bg-surface px-3 py-2.5 text-base font-semibold text-primary transition duration-150 ease-out hover:bg-background active:scale-[0.97] aria-pressed:bg-primary aria-pressed:text-on-primary";
 
-// From specs/reservation-rules.md: durations run 15 min to 2 hours.
 const quickDurations = [
   { label: "30 min", minutes: 30 },
   { label: "1 hour", minutes: 60 },
   { label: "1.5 hours", minutes: 90 },
-  { label: "2 hours", minutes: MAX_DURATION_MINUTES },
+  { label: "2 hours", minutes: 120 },
 ] as const;
 
 interface FieldProps {
@@ -82,6 +80,7 @@ interface FormFailure {
 }
 
 interface ReservationFormProps {
+  rules: BookingRules;
   resourceId: number;
   resourceName?: string;
   onReserved: (reservation: ReservationCreated) => void;
@@ -90,7 +89,7 @@ interface ReservationFormProps {
 
 const TIME_FIELDS = ["date", "startTime", "endTime"] as const;
 
-export function ReservationForm({ resourceId, resourceName, onReserved, focusOnMount }: ReservationFormProps) {
+export function ReservationForm({ rules, resourceId, resourceName, onReserved, focusOnMount }: ReservationFormProps) {
   const { user } = useAuth();
   const [selection, setSelection] = useState<TimeSelection>({
     date: "",
@@ -107,8 +106,13 @@ export function ReservationForm({ resourceId, resourceName, onReserved, focusOnM
   const startRef = useRef<HTMLInputElement | null>(null);
   const endRef = useRef<HTMLInputElement | null>(null);
   const requestPending = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
-  const errors: TimeFieldErrors = { ...validateTimeSelection(selection) };
+  const errors: TimeFieldErrors = { ...validateTimeSelection(selection, new Date(), rules) };
   for (const field of TIME_FIELDS) {
     if (serverErrors[field]) errors[field] = serverErrors[field];
   }
@@ -127,7 +131,6 @@ export function ReservationForm({ resourceId, resourceName, onReserved, focusOnM
     setTouched((prev) => (prev[field] ? prev : { ...prev, [field]: true }));
   }
 
-  // Live duration readout, so the 15 min to 2 hour rule is visible before submit.
   const durationFeedback = useMemo(() => {
     if (!selection.startTime || !selection.endTime) return null;
     const range = toLocalRange(selection);
@@ -141,9 +144,9 @@ export function ReservationForm({ resourceId, resourceName, onReserved, focusOnM
           ? `${hours} hr ${mins} min`
           : `${hours} hour${hours > 1 ? "s" : ""}`
         : `${mins} min`;
-    const ok = minutes >= MIN_DURATION_MINUTES && minutes <= MAX_DURATION_MINUTES;
+    const ok = minutes >= rules.minimumDurationMinutes && minutes <= rules.maximumDurationMinutes;
     return { text, ok, minutes };
-  }, [selection]);
+  }, [selection, rules]);
 
   const previewRange = Object.keys(errors).length === 0 ? toLocalRange(selection) : null;
 
@@ -162,7 +165,7 @@ export function ReservationForm({ resourceId, resourceName, onReserved, focusOnM
     setFailure(null);
 
     const range = toLocalRange(selection);
-    const currentErrors = validateTimeSelection(selection);
+    const currentErrors = validateTimeSelection(selection, new Date(), rules);
     if (Object.keys(currentErrors).length > 0 || range === null) {
       const firstInvalid = currentErrors.date ? dateRef : currentErrors.startTime ? startRef : endRef;
       firstInvalid.current?.focus();
@@ -178,8 +181,9 @@ export function ReservationForm({ resourceId, resourceName, onReserved, focusOnM
         startTime: range.start.toISOString(),
         endTime: range.end.toISOString(),
       });
-      onReserved(created);
+      if (mounted.current) onReserved(created);
     } catch (error) {
+      if (!mounted.current) return;
       if (error instanceof ApiError) {
         const fieldErrors: TimeFieldErrors = {};
         let handled = false;
@@ -210,8 +214,8 @@ export function ReservationForm({ resourceId, resourceName, onReserved, focusOnM
       }
     } finally {
       requestPending.current = false;
-      setSubmitting(false);
-      if (invalidField) requestAnimationFrame(() => invalidField?.focus());
+      if (mounted.current) setSubmitting(false);
+      if (invalidField) requestAnimationFrame(() => { if (mounted.current) invalidField?.focus(); });
     }
   }
 
@@ -246,7 +250,7 @@ export function ReservationForm({ resourceId, resourceName, onReserved, focusOnM
           label="Reservation date"
           type="date"
           value={selection.date}
-          hint="Reservations are available up to 7 days in advance."
+          hint={`Reservations are available up to ${rules.advanceDays} ${rules.advanceDays === 1 ? "day" : "days"} in advance.`}
           error={showError("date")}
           ref={dateRef}
           autoFocus={focusOnMount}
@@ -271,7 +275,7 @@ export function ReservationForm({ resourceId, resourceName, onReserved, focusOnM
             label="End time"
             type="time"
             value={selection.endTime}
-            hint="Allowed duration: 15 min to 2 hours."
+            hint={`Allowed duration: ${rules.minimumDurationMinutes}–${rules.maximumDurationMinutes} minutes.`}
             error={showError("endTime")}
             ref={endRef}
             onChange={(value) => update("endTime", value)}
@@ -293,7 +297,7 @@ export function ReservationForm({ resourceId, resourceName, onReserved, focusOnM
           <div className="space-y-2">
             <p id="duration-label" className="text-sm font-semibold">Set duration</p>
             <div role="group" aria-labelledby="duration-label" className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-              {quickDurations.map((preset) => (
+              {quickDurations.filter((preset) => preset.minutes >= rules.minimumDurationMinutes && preset.minutes <= rules.maximumDurationMinutes).map((preset) => (
                 <button
                   key={preset.label}
                   type="button"
@@ -316,7 +320,7 @@ export function ReservationForm({ resourceId, resourceName, onReserved, focusOnM
                 {durationFeedback.ok ? null : (
                   <span className="font-semibold text-primary">
                     {" "}
-                    (outside the allowed 15 minutes to 2 hours)
+                    (outside the allowed {rules.minimumDurationMinutes}–{rules.maximumDurationMinutes} minutes)
                   </span>
                 )}
               </p>
