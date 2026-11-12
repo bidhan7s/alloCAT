@@ -107,3 +107,22 @@ def classify_legacy_booking(
     return compare_legacy_booking(
         source_reservation, source_allocation, target_reservation, target_allocation,
     )
+
+
+def verify_legacy_bookings(
+    source_connection: Connection, target_connection: Connection,
+) -> int:
+    """Count exact source-to-target pairs, failing at the first mismatch."""
+    matched = 0
+    for reservation_id in list_legacy_reservation_ids(source_connection):
+        result = classify_legacy_booking(
+            source_connection, target_connection, reservation_id,
+        )
+        if result["status"] != "identical":
+            raise ValueError(
+                f"Reservation {reservation_id} is {result['status']}: "
+                f"missing rows {result['missing_rows']}; "
+                f"differing fields {result['differing_fields']}"
+            )
+        matched += 1
+    return matched

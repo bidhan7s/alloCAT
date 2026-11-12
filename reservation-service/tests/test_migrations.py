@@ -28,6 +28,7 @@ from app.legacy_booking_reader import (
     list_legacy_reservation_ids,
     load_legacy_booking,
     load_target_booking,
+    verify_legacy_bookings,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -370,6 +371,32 @@ class ReservationMigrationTests(unittest.TestCase):
                     "SELECT nextval(pg_get_serial_sequence(:table_name, 'id'))"
                 ), {"table_name": table_name}).scalar_one()
                 self.assertEqual(next_id, 1)
+
+    def test_verify_legacy_bookings_counts_two_exact_pairs(self):
+        with self._two_booking_copy_source() as (source, _ids):
+            copy_missing_legacy_bookings(source, self.engine)
+            with self.engine.connect() as target:
+                self.assertEqual(verify_legacy_bookings(source, target), 2)
+
+    def test_verify_legacy_bookings_reports_changed_target_field(self):
+        with self._two_booking_copy_source() as (source, ids):
+            copy_missing_legacy_bookings(source, self.engine)
+            second_id = ids[1]
+            with self.engine.begin() as target:
+                target.execute(text(
+                    "UPDATE resource_allocations "
+                    "SET created_at = created_at + interval '1 second' "
+                    "WHERE reservation_id = :reservation_id"
+                ), {"reservation_id": second_id})
+
+            with self.engine.connect() as target:
+                with self.assertRaises(ValueError) as error:
+                    verify_legacy_bookings(source, target)
+            self.assertEqual(
+                str(error.exception),
+                f"Reservation {second_id} is conflict: missing rows (); "
+                "differing fields ('resource_allocations.created_at',)",
+            )
 
     def test_list_legacy_reservation_ids_empty_then_sorted(self):
         with self.engine.connect() as connection:
