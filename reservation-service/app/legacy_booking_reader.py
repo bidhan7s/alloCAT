@@ -4,6 +4,13 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 
+def list_legacy_reservation_ids(connection: Connection) -> list[int]:
+    """Return source reservation IDs in ascending order."""
+    return list(
+        connection.execute(text("SELECT id FROM reservations ORDER BY id")).scalars()
+    )
+
+
 def load_legacy_booking(
     connection: Connection, reservation_id: int,
 ) -> tuple[dict[str, object], dict[str, object]]:
