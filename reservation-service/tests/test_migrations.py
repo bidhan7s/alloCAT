@@ -292,6 +292,32 @@ class ReservationMigrationTests(unittest.TestCase):
                 self.assertEqual(load_legacy_booking(target, first_id), first_pair)
                 self.assertEqual(load_legacy_booking(target, second_id), second_pair)
 
+    def test_copy_missing_legacy_bookings_preflights_later_conflict(self):
+        with self._two_booking_copy_source() as (source, ids):
+            first_id, second_id = ids
+            first_allocation_id = load_legacy_booking(source, first_id)[1]["id"]
+            second_pair = load_legacy_booking(source, second_id)
+            with self.engine.begin() as target:
+                copy_legacy_booking(target, *second_pair)
+                target.execute(text(
+                    "UPDATE resource_allocations "
+                    "SET created_at = created_at + interval '1 second' "
+                    "WHERE id = :allocation_id"
+                ), {"allocation_id": second_pair[1]["id"]})
+
+            with self.assertRaises(ValueError) as error:
+                copy_missing_legacy_bookings(source, self.engine)
+            self.assertEqual(
+                str(error.exception),
+                f"Reservation {second_id} is conflict: missing rows (); "
+                "differing fields ('resource_allocations.created_at',)",
+            )
+            with self.engine.connect() as target:
+                self.assertEqual(
+                    load_target_booking(target, first_id, first_allocation_id),
+                    (None, None),
+                )
+
     def test_list_legacy_reservation_ids_empty_then_sorted(self):
         with self.engine.connect() as connection:
             self.assertEqual(list_legacy_reservation_ids(connection), [])

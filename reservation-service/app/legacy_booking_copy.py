@@ -48,8 +48,27 @@ def copy_missing_legacy_bookings(
     source_connection: Connection, target_engine: Engine,
 ) -> dict[str, int]:
     """Copy missing pairs one target transaction at a time; stop on mismatches."""
+    reservation_ids = list_legacy_reservation_ids(source_connection)
+    with target_engine.connect() as target_connection:
+        for reservation_id in reservation_ids:
+            reservation, allocation = load_legacy_booking(
+                source_connection, reservation_id,
+            )
+            target_reservation, target_allocation = load_target_booking(
+                target_connection, reservation_id, allocation["id"],
+            )
+            result = compare_legacy_booking(
+                reservation, allocation, target_reservation, target_allocation,
+            )
+            if result["status"] in ("partial", "conflict"):
+                raise ValueError(
+                    f"Reservation {reservation_id} is {result['status']}: "
+                    f"missing rows {result['missing_rows']}; "
+                    f"differing fields {result['differing_fields']}"
+                )
+
     counts = {"copied": 0, "skipped": 0}
-    for reservation_id in list_legacy_reservation_ids(source_connection):
+    for reservation_id in reservation_ids:
         reservation, allocation = load_legacy_booking(source_connection, reservation_id)
         with target_engine.begin() as target_connection:
             target_reservation, target_allocation = load_target_booking(
