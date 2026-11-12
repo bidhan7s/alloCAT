@@ -178,6 +178,22 @@ class ReservationMigrationTests(unittest.TestCase):
             set(allocation), set(self.ResourceAllocation.__table__.columns.keys())
         )
 
+    def test_load_target_booking_rejects_different_allocation_id_for_reservation(self):
+        reservation_id = self._save_booking()
+        with Session(self.engine) as session:
+            allocation_id = session.get(self.Reservation, reservation_id).allocation.id
+        expected_id = allocation_id + 1000
+
+        with self.engine.connect() as connection:
+            with self.assertRaises(ValueError) as error:
+                load_target_booking(connection, reservation_id, expected_id)
+
+        self.assertEqual(
+            str(error.exception),
+            f"Target allocation {allocation_id} already points to "
+            f"reservation {reservation_id}; expected allocation {expected_id}",
+        )
+
     def test_check_in_is_unique_per_reservation(self):
         reservation_id = self._save_booking()
         checked_in_at = START + timedelta(minutes=7)
