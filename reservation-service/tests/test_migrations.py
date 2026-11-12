@@ -21,7 +21,11 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.legacy_booking_reader import load_legacy_booking, load_target_booking
+from app.legacy_booking_reader import (
+    list_legacy_reservation_ids,
+    load_legacy_booking,
+    load_target_booking,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 START = datetime(2030, 1, 6, 14, tzinfo=UTC)
@@ -148,6 +152,20 @@ class ReservationMigrationTests(unittest.TestCase):
             "id", "resource_id", "start_time", "end_time", "reservation_id",
             "offer_id", "released_at", "created_at",
         })
+
+    def test_list_legacy_reservation_ids_empty_then_sorted(self):
+        with self.engine.connect() as connection:
+            self.assertEqual(list_legacy_reservation_ids(connection), [])
+
+        with Session(self.engine) as session:
+            first = self._booking(resource_id=1)
+            second = self._booking(resource_id=2)
+            session.add_all((first, second))
+            session.commit()
+            expected_ids = sorted((first.id, second.id))
+
+        with self.engine.connect() as connection:
+            self.assertEqual(list_legacy_reservation_ids(connection), expected_ids)
 
     def test_load_target_booking_returns_none_for_both_missing_rows(self):
         with self.engine.connect() as connection:
