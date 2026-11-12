@@ -22,6 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.legacy_booking_reader import (
+    classify_legacy_booking,
     list_legacy_reservation_ids,
     load_legacy_booking,
     load_target_booking,
@@ -166,6 +167,18 @@ class ReservationMigrationTests(unittest.TestCase):
 
         with self.engine.connect() as connection:
             self.assertEqual(list_legacy_reservation_ids(connection), expected_ids)
+
+    def test_classify_legacy_booking_identical_in_same_database(self):
+        reservation_id = self._save_booking()
+
+        with self.engine.connect() as source, self.engine.connect() as target:
+            result = classify_legacy_booking(source, target, reservation_id)
+
+        self.assertEqual(result, {
+            "status": "identical",
+            "missing_rows": (),
+            "differing_fields": (),
+        })
 
     def test_load_target_booking_returns_none_for_both_missing_rows(self):
         with self.engine.connect() as connection:
