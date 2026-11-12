@@ -58,3 +58,41 @@ it("forwards the abort signal and preserves cancellation", async () => {
     signal: controller.signal, cache: "no-store", redirect: "error",
   }));
 });
+
+it.each([
+  null,
+  [{ msg: "Unexpected validation format" }],
+  { code: 422, message: { reason: "Invalid interval" } },
+  { code: false, message: ["Invalid interval"] },
+  { code: "", message: "" },
+  { code: " ", message: " " },
+])("uses readable fallbacks for unexpected error data: %j", async (detail) => {
+  respond(detail, 422);
+  await expect(request("/v1/waitlists")).rejects.toMatchObject({
+    status: 422, code: "REQUEST_FAILED", message: "Something went wrong. Please try again.",
+  });
+});
+
+it.each([
+  [401, "Please sign in again."],
+  [403, "You do not have permission to perform this action."],
+])("keeps the %i fallback when the server message is malformed", async (status, message) => {
+  respond({ code: "ACCOUNT_REJECTED", message: {} }, status);
+  await expect(request("/v1/reservations/booking-rules")).rejects.toMatchObject({
+    status, code: "ACCOUNT_REJECTED", message,
+  });
+});
+
+it("keeps plain-text server errors", async () => {
+  respond("That interval is already available to book.", 409);
+  await expect(request("/v1/waitlists")).rejects.toMatchObject({
+    code: "REQUEST_FAILED", message: "That interval is already available to book.",
+  });
+});
+
+it("uses a readable fallback for non-JSON service responses", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<html>Bad gateway</html>", { status: 502 })));
+  await expect(request("/v1/reservations/booking-rules")).rejects.toMatchObject({
+    status: 502, code: "REQUEST_FAILED", message: "Something went wrong. Please try again.",
+  });
+});

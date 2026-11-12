@@ -38,8 +38,10 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
       ? detail.details : {};
     const fallback = response.status === 401 ? "Please sign in again." : response.status === 403
       ? "You do not have permission to perform this action." : "Something went wrong. Please try again.";
-    throw new ApiError(response.status, detail?.code ?? "REQUEST_FAILED",
-      response.status >= 500 ? fallback : typeof detail === "string" ? detail : detail?.message ?? fallback, fields, details);
+    const code = typeof detail?.code === "string" && detail.code.trim() ? detail.code : "REQUEST_FAILED";
+    const message = typeof detail === "string" ? detail : detail?.message;
+    throw new ApiError(response.status, code,
+      response.status >= 500 || typeof message !== "string" || !message.trim() ? fallback : message, fields, details);
   }
   if (response.status === 204) return undefined as T;
   if (body === null) throw new ApiError(0, "INVALID_RESPONSE", "Something went wrong. Please try again.");
