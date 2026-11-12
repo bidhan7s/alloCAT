@@ -21,6 +21,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.legacy_booking_copy import copy_legacy_booking
 from app.legacy_booking_reader import (
     classify_legacy_booking,
     list_legacy_reservation_ids,
@@ -153,6 +154,47 @@ class ReservationMigrationTests(unittest.TestCase):
             "id", "resource_id", "start_time", "end_time", "reservation_id",
             "offer_id", "released_at", "created_at",
         })
+
+    def test_copy_legacy_booking_preserves_every_stored_field(self):
+        reservation_id = self._save_booking()
+        with self.engine.connect() as connection:
+            original_reservation, original_allocation = load_legacy_booking(
+                connection, reservation_id,
+            )
+
+        with self.engine.begin() as connection:
+            connection.execute(text(
+                "TRUNCATE check_ins, resource_allocations, reservations RESTART IDENTITY"
+            ))
+            copy_legacy_booking(connection, original_reservation, original_allocation)
+
+        with self.engine.connect() as connection:
+            copied_reservation, copied_allocation = load_legacy_booking(
+                connection, reservation_id,
+            )
+        self.assertEqual(copied_reservation, original_reservation)
+        self.assertEqual(copied_allocation, original_allocation)
+
+    def test_copy_legacy_booking_rolls_back_reservation_on_bad_allocation(self):
+        reservation_id = self._save_booking()
+        with self.engine.connect() as connection:
+            reservation, allocation = load_legacy_booking(connection, reservation_id)
+        allocation["resource_id"] = reservation["resource_id"] + 1
+
+        with self.engine.begin() as connection:
+            connection.execute(text(
+                "TRUNCATE check_ins, resource_allocations, reservations RESTART IDENTITY"
+            ))
+
+        with self.assertRaises(IntegrityError):
+            with self.engine.begin() as connection:
+                copy_legacy_booking(connection, reservation, allocation)
+
+        with self.engine.connect() as connection:
+            remaining = connection.execute(text(
+                "SELECT count(*) FROM reservations WHERE id = :reservation_id"
+            ), {"reservation_id": reservation_id}).scalar_one()
+        self.assertEqual(remaining, 0)
 
     def test_list_legacy_reservation_ids_empty_then_sorted(self):
         with self.engine.connect() as connection:
