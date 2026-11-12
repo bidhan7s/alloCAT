@@ -318,6 +318,59 @@ class ReservationMigrationTests(unittest.TestCase):
                     (None, None),
                 )
 
+    def test_copy_missing_legacy_bookings_advances_both_identity_sequences(self):
+        with self._two_booking_copy_source() as (source, ids):
+            highest_allocation_id = max(
+                load_legacy_booking(source, booking_id)[1]["id"] for booking_id in ids
+            )
+            self.assertEqual(
+                copy_missing_legacy_bookings(source, self.engine),
+                {"copied": 2, "skipped": 0},
+            )
+            with self.engine.connect() as target:
+                for table_name, highest_id in (
+                    ("reservations", max(ids)),
+                    ("resource_allocations", highest_allocation_id),
+                ):
+                    next_id = target.execute(text(
+                        "SELECT nextval(pg_get_serial_sequence(:table_name, 'id'))"
+                    ), {"table_name": table_name}).scalar_one()
+                    self.assertGreater(next_id, highest_id)
+
+    def test_copy_missing_legacy_bookings_repeat_never_rewinds_sequences(self):
+        with self._two_booking_copy_source() as (source, _ids):
+            copy_missing_legacy_bookings(source, self.engine)
+            with self.engine.connect() as target:
+                for table_name in ("reservations", "resource_allocations"):
+                    target.execute(text(
+                        "SELECT setval(pg_get_serial_sequence(:table_name, 'id'), "
+                        "100, true)"
+                    ), {"table_name": table_name})
+
+            self.assertEqual(
+                copy_missing_legacy_bookings(source, self.engine),
+                {"copied": 0, "skipped": 2},
+            )
+            with self.engine.connect() as target:
+                for table_name in ("reservations", "resource_allocations"):
+                    next_id = target.execute(text(
+                        "SELECT nextval(pg_get_serial_sequence(:table_name, 'id'))"
+                    ), {"table_name": table_name}).scalar_one()
+                    self.assertEqual(next_id, 101)
+
+    def test_copy_missing_legacy_bookings_empty_tables_leave_sequences_ready(self):
+        with self.engine.connect() as source:
+            self.assertEqual(
+                copy_missing_legacy_bookings(source, self.engine),
+                {"copied": 0, "skipped": 0},
+            )
+        with self.engine.connect() as target:
+            for table_name in ("reservations", "resource_allocations"):
+                next_id = target.execute(text(
+                    "SELECT nextval(pg_get_serial_sequence(:table_name, 'id'))"
+                ), {"table_name": table_name}).scalar_one()
+                self.assertEqual(next_id, 1)
+
     def test_list_legacy_reservation_ids_empty_then_sorted(self):
         with self.engine.connect() as connection:
             self.assertEqual(list_legacy_reservation_ids(connection), [])

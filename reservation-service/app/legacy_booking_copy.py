@@ -90,4 +90,33 @@ def copy_missing_legacy_bookings(
                     f"differing fields {result['differing_fields']}"
                 )
         counts[outcome] += 1
+
+    with target_engine.begin() as target_connection:
+        target_connection.execute(text("""
+            DO $$
+            DECLARE
+                table_name text;
+                highest_id bigint;
+                identity_sequence regclass;
+                sequence_last bigint;
+            BEGIN
+                FOREACH table_name IN ARRAY ARRAY[
+                    'reservations', 'resource_allocations'
+                ] LOOP
+                    EXECUTE format('SELECT max(id) FROM %I', table_name)
+                        INTO highest_id;
+                    IF highest_id IS NULL THEN
+                        CONTINUE;
+                    END IF;
+                    identity_sequence := CAST(
+                        pg_get_serial_sequence(table_name, 'id') AS regclass
+                    );
+                    EXECUTE format('SELECT last_value FROM %s', identity_sequence)
+                        INTO sequence_last;
+                    PERFORM setval(
+                        identity_sequence, GREATEST(sequence_last, highest_id), true
+                    );
+                END LOOP;
+            END $$;
+        """))
     return counts
