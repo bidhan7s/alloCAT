@@ -21,7 +21,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.legacy_booking_reader import load_legacy_booking
+from app.legacy_booking_reader import load_legacy_booking, load_target_booking
 
 ROOT = Path(__file__).resolve().parents[1]
 START = datetime(2030, 1, 6, 14, tzinfo=UTC)
@@ -148,6 +148,35 @@ class ReservationMigrationTests(unittest.TestCase):
             "id", "resource_id", "start_time", "end_time", "reservation_id",
             "offer_id", "released_at", "created_at",
         })
+
+    def test_load_target_booking_returns_none_for_both_missing_rows(self):
+        with self.engine.connect() as connection:
+            reservation, allocation = load_target_booking(connection, 101, 201)
+
+        self.assertIsNone(reservation)
+        self.assertIsNone(allocation)
+
+    def test_load_target_booking_returns_complete_saved_pair(self):
+        reservation_id = self._save_booking()
+        with Session(self.engine) as session:
+            allocation_id = session.get(self.Reservation, reservation_id).allocation.id
+
+        with self.engine.connect() as connection:
+            reservation, allocation = load_target_booking(
+                connection, reservation_id, allocation_id,
+            )
+
+        self.assertIsNotNone(reservation)
+        self.assertIsNotNone(allocation)
+        self.assertEqual(reservation["id"], reservation_id)
+        self.assertEqual(allocation["id"], allocation_id)
+        self.assertEqual(allocation["reservation_id"], reservation_id)
+        self.assertEqual(
+            set(reservation), set(self.Reservation.__table__.columns.keys())
+        )
+        self.assertEqual(
+            set(allocation), set(self.ResourceAllocation.__table__.columns.keys())
+        )
 
     def test_check_in_is_unique_per_reservation(self):
         reservation_id = self._save_booking()
