@@ -59,6 +59,30 @@ class LegacyBookingComparisonTests(unittest.TestCase):
             {"status": "identical", "missing_rows": (), "differing_fields": ()},
         )
 
+    def test_partial_when_target_allocation_is_missing(self):
+        self.assertEqual(
+            compare_legacy_booking(
+                self.reservation, self.allocation, dict(self.reservation), None,
+            ),
+            {
+                "status": "partial",
+                "missing_rows": ("resource_allocations",),
+                "differing_fields": (),
+            },
+        )
+
+    def test_partial_when_target_reservation_is_missing(self):
+        self.assertEqual(
+            compare_legacy_booking(
+                self.reservation, self.allocation, None, dict(self.allocation),
+            ),
+            {
+                "status": "partial",
+                "missing_rows": ("reservations",),
+                "differing_fields": (),
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
