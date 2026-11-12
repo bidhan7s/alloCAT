@@ -85,7 +85,7 @@ it("rejects durations under 15 minutes and over 120 minutes", () => {
   expect(validateTimeSelection(selection({ endTime: "10:14" }), NOW))
     .toEqual({ endTime: "Reservations are at least 15 minutes." });
   expect(validateTimeSelection(selection({ endTime: "12:01" }), NOW))
-    .toEqual({ endTime: "Reservations are at most 2 hours." });
+    .toEqual({ endTime: "Reservations are at most 120 minutes." });
 });
 
 it("allows exactly 15 minutes and exactly 120 minutes", () => {
@@ -102,4 +102,35 @@ it("allows a start exactly 7 days ahead and accepts a valid selection", () => {
   expect(validateTimeSelection(selection({ date: "2026-06-08", startTime: "09:00" }), NOW))
     .toEqual({});
   expect(validateTimeSelection(selection(), NOW)).toEqual({});
+});
+
+it("uses supplied duration limits and accepts their exact boundaries", () => {
+  const rules = { minimumDurationMinutes: 30, maximumDurationMinutes: 90, advanceDays: 3 };
+  expect(validateTimeSelection(selection({ endTime: "10:29" }), NOW, rules))
+    .toEqual({ endTime: "Reservations are at least 30 minutes." });
+  expect(validateTimeSelection(selection({ endTime: "11:31" }), NOW, rules))
+    .toEqual({ endTime: "Reservations are at most 90 minutes." });
+  expect(validateTimeSelection(selection({ endTime: "10:30" }), NOW, rules)).toEqual({});
+  expect(validateTimeSelection(selection({ endTime: "11:30" }), NOW, rules)).toEqual({});
+});
+
+it("accepts a longer duration and later date when supplied rules permit them", () => {
+  const rules = { minimumDurationMinutes: 15, maximumDurationMinutes: 180, advanceDays: 14 };
+  expect(validateTimeSelection(selection({ date: "2026-06-12", endTime: "13:00" }), NOW, rules)).toEqual({});
+});
+
+it.each([1, 3, 14])("enforces a supplied %i-day window at the exact boundary", (advanceDays) => {
+  const rules = { minimumDurationMinutes: 15, maximumDurationMinutes: 120, advanceDays };
+  const date = `2026-06-${String(1 + advanceDays).padStart(2, "0")}`;
+  expect(validateTimeSelection(selection({ date, startTime: "09:00" }), NOW, rules)).toEqual({});
+  expect(validateTimeSelection(selection({ date, startTime: "09:01" }), NOW, rules))
+    .toEqual({ date: `You can reserve up to ${advanceDays} ${advanceDays === 1 ? "day" : "days"} ahead.` });
+});
+
+it("keeps next-day handling and rejects past starts with supplied rules", () => {
+  const rules = { minimumDurationMinutes: 15, maximumDurationMinutes: 90, advanceDays: 3 };
+  expect(validateTimeSelection(selection({ startTime: "23:30", endTime: "01:00", endNextDay: true }), NOW, rules))
+    .toEqual({});
+  expect(validateTimeSelection(selection({ startTime: "08:00" }), NOW, rules))
+    .toEqual({ startTime: "Pick a time in the future." });
 });
