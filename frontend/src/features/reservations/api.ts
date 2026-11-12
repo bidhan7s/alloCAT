@@ -1,4 +1,21 @@
 import { apiFetch, type ApiRequest } from "../../api";
+import { ApiError } from "../auth/api";
+
+export interface BookingRules {
+  minimumDurationMinutes: number;
+  maximumDurationMinutes: number;
+  advanceDays: number;
+}
+
+export async function getBookingRules(request: ApiRequest, signal: AbortSignal): Promise<BookingRules> {
+  const rules = await request<BookingRules | null>("/v1/reservations/booking-rules", { signal });
+  if (!rules || !Number.isSafeInteger(rules.minimumDurationMinutes) || rules.minimumDurationMinutes <= 0
+    || !Number.isSafeInteger(rules.maximumDurationMinutes) || rules.maximumDurationMinutes < rules.minimumDurationMinutes
+    || !Number.isSafeInteger(rules.advanceDays) || rules.advanceDays <= 0) {
+    throw new ApiError(0, "INVALID_RESPONSE", "Booking rules are unavailable. Please try again.");
+  }
+  return rules;
+}
 
 export interface ReservationResource {
   id: string;
