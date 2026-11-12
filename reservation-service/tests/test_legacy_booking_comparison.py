@@ -83,6 +83,38 @@ class LegacyBookingComparisonTests(unittest.TestCase):
             },
         )
 
+    def test_conflict_reports_reservation_and_allocation_fields(self):
+        target_reservation = dict(self.reservation, status="ACTIVE")
+        target_allocation = dict(
+            self.allocation, released_at=self.allocation["end_time"],
+        )
+        self.assertEqual(
+            compare_legacy_booking(
+                self.reservation, self.allocation,
+                target_reservation, target_allocation,
+            ),
+            {
+                "status": "conflict",
+                "missing_rows": (),
+                "differing_fields": (
+                    "reservations.status", "resource_allocations.released_at",
+                ),
+            },
+        )
+
+    def test_conflict_still_reports_a_missing_target_row(self):
+        target_allocation = dict(self.allocation, resource_id=27)
+        self.assertEqual(
+            compare_legacy_booking(
+                self.reservation, self.allocation, None, target_allocation,
+            ),
+            {
+                "status": "conflict",
+                "missing_rows": ("reservations",),
+                "differing_fields": ("resource_allocations.resource_id",),
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
