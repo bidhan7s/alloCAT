@@ -8,6 +8,7 @@ import subprocess
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier
@@ -20,6 +21,15 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+
+from app.legacy_booking_copy import copy_legacy_booking, copy_missing_legacy_bookings
+from app.legacy_booking_reader import (
+    classify_legacy_booking,
+    list_legacy_reservation_ids,
+    load_legacy_booking,
+    load_target_booking,
+    verify_legacy_bookings,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 START = datetime(2030, 1, 6, 14, tzinfo=UTC)
@@ -95,6 +105,38 @@ class ReservationMigrationTests(unittest.TestCase):
             session.commit()
             return reservation.id
 
+    @contextmanager
+    def _two_booking_copy_source(self):
+        with Session(self.engine) as session:
+            bookings = (self._booking(resource_id=1), self._booking(resource_id=2))
+            session.add_all(bookings)
+            session.commit()
+            ids = tuple(sorted(booking.id for booking in bookings))
+
+        with self.engine.connect() as source:
+            try:
+                source.execute(text(
+                    "CREATE TEMP TABLE reservations AS SELECT * FROM reservations"
+                ))
+                source.execute(text(
+                    "CREATE TEMP TABLE resource_allocations AS "
+                    "SELECT * FROM resource_allocations"
+                ))
+                source.commit()
+                with self.engine.begin() as target:
+                    target.execute(text(
+                        "TRUNCATE check_ins, resource_allocations, reservations "
+                        "RESTART IDENTITY"
+                    ))
+                yield source, ids
+            finally:
+                source.rollback()
+                source.execute(text(
+                    "DROP TABLE IF EXISTS pg_temp.resource_allocations, "
+                    "pg_temp.reservations"
+                ))
+                source.commit()
+
     def test_schema_matches_models_and_has_only_service_tables(self):
         inspector = inspect(self.engine)
         self.assertEqual(
@@ -125,6 +167,327 @@ class ReservationMigrationTests(unittest.TestCase):
             self.assertEqual(reservation.checkin_deadline, START + timedelta(minutes=15))
             self.assertEqual(reservation.allocation.reservation_id, reservation_id)
             self.assertIsNotNone(reservation.created_at.tzinfo)
+
+    def test_load_legacy_booking_reads_complete_pair(self):
+        reservation_id = self._save_booking()
+        with Session(self.engine) as session:
+            allocation_id = session.get(self.Reservation, reservation_id).allocation.id
+
+        with self.engine.connect() as connection:
+            reservation, allocation = load_legacy_booking(connection, reservation_id)
+
+        self.assertEqual(reservation["id"], reservation_id)
+        self.assertEqual(allocation["id"], allocation_id)
+        self.assertEqual(allocation["reservation_id"], reservation["id"])
+        self.assertEqual(set(reservation), {
+            "id", "user_id", "resource_id", "start_time", "end_time", "status",
+            "checkin_deadline", "offer_id", "cancelled_at", "no_show_at",
+            "released_at", "completed_at", "created_at", "updated_at",
+        })
+        self.assertEqual(set(allocation), {
+            "id", "resource_id", "start_time", "end_time", "reservation_id",
+            "offer_id", "released_at", "created_at",
+        })
+
+    def test_copy_legacy_booking_preserves_every_stored_field(self):
+        reservation_id = self._save_booking()
+        with self.engine.connect() as connection:
+            original_reservation, original_allocation = load_legacy_booking(
+                connection, reservation_id,
+            )
+
+        with self.engine.begin() as connection:
+            connection.execute(text(
+                "TRUNCATE check_ins, resource_allocations, reservations RESTART IDENTITY"
+            ))
+            copy_legacy_booking(connection, original_reservation, original_allocation)
+
+        with self.engine.connect() as connection:
+            copied_reservation, copied_allocation = load_legacy_booking(
+                connection, reservation_id,
+            )
+        self.assertEqual(copied_reservation, original_reservation)
+        self.assertEqual(copied_allocation, original_allocation)
+
+    def test_copy_legacy_booking_rolls_back_reservation_on_bad_allocation(self):
+        reservation_id = self._save_booking()
+        with self.engine.connect() as connection:
+            reservation, allocation = load_legacy_booking(connection, reservation_id)
+        allocation["resource_id"] = reservation["resource_id"] + 1
+
+        with self.engine.begin() as connection:
+            connection.execute(text(
+                "TRUNCATE check_ins, resource_allocations, reservations RESTART IDENTITY"
+            ))
+
+        with self.assertRaises(IntegrityError):
+            with self.engine.begin() as connection:
+                copy_legacy_booking(connection, reservation, allocation)
+
+        with self.engine.connect() as connection:
+            remaining = connection.execute(text(
+                "SELECT count(*) FROM reservations WHERE id = :reservation_id"
+            ), {"reservation_id": reservation_id}).scalar_one()
+        self.assertEqual(remaining, 0)
+
+    def test_copy_missing_legacy_bookings_copies_then_skips_unchanged_pairs(self):
+        with self._two_booking_copy_source() as (source, ids):
+            originals = {booking_id: load_legacy_booking(source, booking_id)
+                         for booking_id in ids}
+
+            self.assertEqual(
+                copy_missing_legacy_bookings(source, self.engine),
+                {"copied": 2, "skipped": 0},
+            )
+            with self.engine.connect() as target:
+                first_run = {booking_id: load_legacy_booking(target, booking_id)
+                             for booking_id in ids}
+            self.assertEqual(first_run, originals)
+
+            self.assertEqual(
+                copy_missing_legacy_bookings(source, self.engine),
+                {"copied": 0, "skipped": 2},
+            )
+            with self.engine.connect() as target:
+                second_run = {booking_id: load_legacy_booking(target, booking_id)
+                              for booking_id in ids}
+            self.assertEqual(second_run, originals)
+
+    def test_copy_missing_legacy_bookings_retries_after_second_pair_fails(self):
+        with self._two_booking_copy_source() as (source, ids):
+            first_id, second_id = ids
+            first_pair = load_legacy_booking(source, first_id)
+            second_pair = load_legacy_booking(source, second_id)
+            source.execute(text(
+                "UPDATE resource_allocations SET resource_id = :wrong_resource_id "
+                "WHERE reservation_id = :reservation_id"
+            ), {
+                "wrong_resource_id": second_pair[1]["resource_id"] + 1000,
+                "reservation_id": second_id,
+            })
+            source.commit()
+
+            with self.assertRaises(IntegrityError):
+                copy_missing_legacy_bookings(source, self.engine)
+
+            with self.engine.connect() as target:
+                self.assertEqual(load_legacy_booking(target, first_id), first_pair)
+                self.assertEqual(
+                    load_target_booking(target, second_id, second_pair[1]["id"]),
+                    (None, None),
+                )
+
+            source.execute(text(
+                "UPDATE resource_allocations SET resource_id = :resource_id "
+                "WHERE reservation_id = :reservation_id"
+            ), {
+                "resource_id": second_pair[1]["resource_id"],
+                "reservation_id": second_id,
+            })
+            source.commit()
+            self.assertEqual(
+                copy_missing_legacy_bookings(source, self.engine),
+                {"copied": 1, "skipped": 1},
+            )
+            with self.engine.connect() as target:
+                self.assertEqual(load_legacy_booking(target, first_id), first_pair)
+                self.assertEqual(load_legacy_booking(target, second_id), second_pair)
+
+    def test_copy_missing_legacy_bookings_preflights_later_conflict(self):
+        with self._two_booking_copy_source() as (source, ids):
+            first_id, second_id = ids
+            first_allocation_id = load_legacy_booking(source, first_id)[1]["id"]
+            second_pair = load_legacy_booking(source, second_id)
+            with self.engine.begin() as target:
+                copy_legacy_booking(target, *second_pair)
+                target.execute(text(
+                    "UPDATE resource_allocations "
+                    "SET created_at = created_at + interval '1 second' "
+                    "WHERE id = :allocation_id"
+                ), {"allocation_id": second_pair[1]["id"]})
+
+            with self.assertRaises(ValueError) as error:
+                copy_missing_legacy_bookings(source, self.engine)
+            self.assertEqual(
+                str(error.exception),
+                f"Reservation {second_id} is conflict: missing rows (); "
+                "differing fields ('resource_allocations.created_at',)",
+            )
+            with self.engine.connect() as target:
+                self.assertEqual(
+                    load_target_booking(target, first_id, first_allocation_id),
+                    (None, None),
+                )
+
+    def test_copy_missing_legacy_bookings_advances_both_identity_sequences(self):
+        with self._two_booking_copy_source() as (source, ids):
+            highest_allocation_id = max(
+                load_legacy_booking(source, booking_id)[1]["id"] for booking_id in ids
+            )
+            self.assertEqual(
+                copy_missing_legacy_bookings(source, self.engine),
+                {"copied": 2, "skipped": 0},
+            )
+            with self.engine.connect() as target:
+                for table_name, highest_id in (
+                    ("reservations", max(ids)),
+                    ("resource_allocations", highest_allocation_id),
+                ):
+                    next_id = target.execute(text(
+                        "SELECT nextval(pg_get_serial_sequence(:table_name, 'id'))"
+                    ), {"table_name": table_name}).scalar_one()
+                    self.assertGreater(next_id, highest_id)
+
+    def test_copy_missing_legacy_bookings_repeat_never_rewinds_sequences(self):
+        with self._two_booking_copy_source() as (source, _ids):
+            copy_missing_legacy_bookings(source, self.engine)
+            with self.engine.connect() as target:
+                for table_name in ("reservations", "resource_allocations"):
+                    target.execute(text(
+                        "SELECT setval(pg_get_serial_sequence(:table_name, 'id'), "
+                        "100, true)"
+                    ), {"table_name": table_name})
+
+            self.assertEqual(
+                copy_missing_legacy_bookings(source, self.engine),
+                {"copied": 0, "skipped": 2},
+            )
+            with self.engine.connect() as target:
+                for table_name in ("reservations", "resource_allocations"):
+                    next_id = target.execute(text(
+                        "SELECT nextval(pg_get_serial_sequence(:table_name, 'id'))"
+                    ), {"table_name": table_name}).scalar_one()
+                    self.assertEqual(next_id, 101)
+
+    def test_copy_missing_legacy_bookings_empty_tables_leave_sequences_ready(self):
+        with self.engine.connect() as source:
+            self.assertEqual(
+                copy_missing_legacy_bookings(source, self.engine),
+                {"copied": 0, "skipped": 0},
+            )
+        with self.engine.connect() as target:
+            for table_name in ("reservations", "resource_allocations"):
+                next_id = target.execute(text(
+                    "SELECT nextval(pg_get_serial_sequence(:table_name, 'id'))"
+                ), {"table_name": table_name}).scalar_one()
+                self.assertEqual(next_id, 1)
+
+    def test_verify_legacy_bookings_counts_two_exact_pairs(self):
+        with self._two_booking_copy_source() as (source, _ids):
+            copy_missing_legacy_bookings(source, self.engine)
+            with self.engine.connect() as target:
+                self.assertEqual(verify_legacy_bookings(source, target), 2)
+
+    def test_verify_legacy_bookings_reports_changed_target_field(self):
+        with self._two_booking_copy_source() as (source, ids):
+            copy_missing_legacy_bookings(source, self.engine)
+            second_id = ids[1]
+            with self.engine.begin() as target:
+                target.execute(text(
+                    "UPDATE resource_allocations "
+                    "SET created_at = created_at + interval '1 second' "
+                    "WHERE reservation_id = :reservation_id"
+                ), {"reservation_id": second_id})
+
+            with self.engine.connect() as target:
+                with self.assertRaises(ValueError) as error:
+                    verify_legacy_bookings(source, target)
+            self.assertEqual(
+                str(error.exception),
+                f"Reservation {second_id} is conflict: missing rows (); "
+                "differing fields ('resource_allocations.created_at',)",
+            )
+
+    def test_list_legacy_reservation_ids_empty_then_sorted(self):
+        with self.engine.connect() as connection:
+            self.assertEqual(list_legacy_reservation_ids(connection), [])
+
+        with Session(self.engine) as session:
+            first = self._booking(resource_id=1)
+            second = self._booking(resource_id=2)
+            session.add_all((first, second))
+            session.commit()
+            expected_ids = sorted((first.id, second.id))
+
+        with self.engine.connect() as connection:
+            self.assertEqual(list_legacy_reservation_ids(connection), expected_ids)
+
+    def test_classify_legacy_booking_identical_in_same_database(self):
+        reservation_id = self._save_booking()
+
+        with self.engine.connect() as source, self.engine.connect() as target:
+            result = classify_legacy_booking(source, target, reservation_id)
+
+        self.assertEqual(result, {
+            "status": "identical",
+            "missing_rows": (),
+            "differing_fields": (),
+        })
+
+    def test_classify_legacy_booking_missing_from_empty_target(self):
+        reservation_id = self._save_booking()
+
+        with self.engine.connect() as source, self.engine.begin() as target:
+            target.execute(text(
+                "CREATE TEMP TABLE reservations ON COMMIT DROP AS "
+                "SELECT * FROM reservations WHERE false"
+            ))
+            target.execute(text(
+                "CREATE TEMP TABLE resource_allocations ON COMMIT DROP AS "
+                "SELECT * FROM resource_allocations WHERE false"
+            ))
+            result = classify_legacy_booking(source, target, reservation_id)
+
+        self.assertEqual(result, {
+            "status": "missing",
+            "missing_rows": ("reservations", "resource_allocations"),
+            "differing_fields": (),
+        })
+
+    def test_load_target_booking_returns_none_for_both_missing_rows(self):
+        with self.engine.connect() as connection:
+            reservation, allocation = load_target_booking(connection, 101, 201)
+
+        self.assertIsNone(reservation)
+        self.assertIsNone(allocation)
+
+    def test_load_target_booking_returns_complete_saved_pair(self):
+        reservation_id = self._save_booking()
+        with Session(self.engine) as session:
+            allocation_id = session.get(self.Reservation, reservation_id).allocation.id
+
+        with self.engine.connect() as connection:
+            reservation, allocation = load_target_booking(
+                connection, reservation_id, allocation_id,
+            )
+
+        self.assertIsNotNone(reservation)
+        self.assertIsNotNone(allocation)
+        self.assertEqual(reservation["id"], reservation_id)
+        self.assertEqual(allocation["id"], allocation_id)
+        self.assertEqual(allocation["reservation_id"], reservation_id)
+        self.assertEqual(
+            set(reservation), set(self.Reservation.__table__.columns.keys())
+        )
+        self.assertEqual(
+            set(allocation), set(self.ResourceAllocation.__table__.columns.keys())
+        )
+
+    def test_load_target_booking_rejects_different_allocation_id_for_reservation(self):
+        reservation_id = self._save_booking()
+        with Session(self.engine) as session:
+            allocation_id = session.get(self.Reservation, reservation_id).allocation.id
+        expected_id = allocation_id + 1000
+
+        with self.engine.connect() as connection:
+            with self.assertRaises(ValueError) as error:
+                load_target_booking(connection, reservation_id, expected_id)
+
+        self.assertEqual(
+            str(error.exception),
+            f"Target allocation {allocation_id} already points to "
+            f"reservation {reservation_id}; expected allocation {expected_id}",
+        )
 
     def test_check_in_is_unique_per_reservation(self):
         reservation_id = self._save_booking()
