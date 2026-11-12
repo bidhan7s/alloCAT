@@ -180,6 +180,26 @@ class ReservationMigrationTests(unittest.TestCase):
             "differing_fields": (),
         })
 
+    def test_classify_legacy_booking_missing_from_empty_target(self):
+        reservation_id = self._save_booking()
+
+        with self.engine.connect() as source, self.engine.begin() as target:
+            target.execute(text(
+                "CREATE TEMP TABLE reservations ON COMMIT DROP AS "
+                "SELECT * FROM reservations WHERE false"
+            ))
+            target.execute(text(
+                "CREATE TEMP TABLE resource_allocations ON COMMIT DROP AS "
+                "SELECT * FROM resource_allocations WHERE false"
+            ))
+            result = classify_legacy_booking(source, target, reservation_id)
+
+        self.assertEqual(result, {
+            "status": "missing",
+            "missing_rows": ("reservations", "resource_allocations"),
+            "differing_fields": (),
+        })
+
     def test_load_target_booking_returns_none_for_both_missing_rows(self):
         with self.engine.connect() as connection:
             reservation, allocation = load_target_booking(connection, 101, 201)
