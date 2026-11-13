@@ -115,6 +115,7 @@ class PersonalReservation(BaseModel):
     resource: ReservationResourceSummary | None
     start_time: AwareDatetime
     end_time: AwareDatetime
+    checkin_deadline: AwareDatetime | None
     status: str
 
 

@@ -1041,12 +1041,14 @@ class BookingServiceTests(unittest.TestCase):
                     "resource": self._resource_summary().model_dump(),
                     "startTime": "2030-01-06T15:00:00Z",
                     "endTime": "2030-01-06T16:00:00Z", "status": "CONFIRMED",
+                    "checkinDeadline": "2030-01-06T15:15:00Z",
                 },
                 {
                     "id": own["id"], "resourceId": "1",
                     "resource": self._resource_summary().model_dump(),
                     "startTime": "2030-01-06T14:00:00Z",
                     "endTime": "2030-01-06T15:00:00Z", "status": "CONFIRMED",
+                    "checkinDeadline": "2030-01-06T14:15:00Z",
                 },
             ]})
             self.assertEqual(

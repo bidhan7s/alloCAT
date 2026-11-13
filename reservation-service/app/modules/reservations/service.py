@@ -71,6 +71,7 @@ def get_personal_reservations(
             resource=resources[resource_id],
             start_time=reservation.start_time.astimezone(UTC),
             end_time=reservation.end_time.astimezone(UTC),
+            checkin_deadline=reservation.checkin_deadline,
             status=reservation.status,
         ))
 

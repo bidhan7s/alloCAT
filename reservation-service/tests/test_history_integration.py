@@ -76,6 +76,7 @@ class HistoryIntegrationTests(unittest.TestCase):
         return SimpleNamespace(
             id=reservation_id, user_id=17, resource_id=12,
             start_time=start, end_time=start + timedelta(hours=1), status="CONFIRMED",
+            checkin_deadline=start + timedelta(minutes=23),
         )
 
     def get(self):
@@ -97,11 +98,13 @@ class HistoryIntegrationTests(unittest.TestCase):
                 "id": "43", "resourceId": "12", "resource": self.summary,
                 "startTime": "2030-01-06T10:00:00Z",
                 "endTime": "2030-01-06T11:00:00Z", "status": "CONFIRMED",
+                "checkinDeadline": "2030-01-06T10:23:00Z",
             },
             {
                 "id": "42", "resourceId": "12", "resource": self.summary,
                 "startTime": "2030-01-06T09:00:00Z",
                 "endTime": "2030-01-06T10:00:00Z", "status": "CONFIRMED",
+                "checkinDeadline": "2030-01-06T09:23:00Z",
             },
         ]})
         self.assertEqual(
@@ -129,6 +132,7 @@ class HistoryIntegrationTests(unittest.TestCase):
             "startTime": "2030-01-06T09:00:00Z",
             "endTime": "2030-01-06T10:00:00Z",
             "status": "NO_SHOW",
+            "checkinDeadline": "2030-01-06T09:23:00Z",
         }]})
         self.assert_read_only()
 
