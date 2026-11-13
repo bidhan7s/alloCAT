@@ -4,6 +4,56 @@ import { request } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("returns an SVG blob through the authenticated request path", async () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+  const fetchMock = vi.fn().mockResolvedValue(new Response(svg, {
+    headers: { "Content-Type": "image/svg+xml" },
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  const blob = await request<Blob>("/v1/reservations/rooms/9007199254740993/qr", {
+    headers: { Authorization: "Bearer existing-token" },
+  });
+
+  expect(blob).toBeInstanceOf(Blob);
+  expect(blob.type).toBe("image/svg+xml");
+  const contents = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+  expect(contents).toBe(svg);
+  expect(fetchMock).toHaveBeenCalledWith("/api/v1/reservations/rooms/9007199254740993/qr", expect.objectContaining({
+    headers: { Authorization: "Bearer existing-token" }, cache: "no-store", redirect: "error",
+  }));
+});
+
+it("preserves successful JSON responses", async () => {
+  const body = { id: "9007199254740993", role: "administrator" };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(body), {
+    headers: { "Content-Type": "application/json" },
+  })));
+
+  await expect(request("/v1/users/me")).resolves.toEqual(body);
+});
+
+it("preserves empty successful responses", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
+
+  await expect(request("/v1/auth/logout", { method: "POST" })).resolves.toBeUndefined();
+});
+
+it("rejects failed SVG responses through the existing error handling", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<svg/>", {
+    status: 403, headers: { "Content-Type": "image/svg+xml" },
+  })));
+
+  await expect(request("/v1/reservations/rooms/12/qr")).rejects.toMatchObject({
+    status: 403, code: "REQUEST_FAILED", message: "You do not have permission to perform this action.",
+  });
+});
+
 function respond(detail: unknown, status: number) {
   const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail }), { status }));
   vi.stubGlobal("fetch", fetchMock);

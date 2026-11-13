@@ -20,6 +20,7 @@ class PersonalReservationSchemaTests(unittest.TestCase):
             "resource": None,
             "start_time": datetime(2030, 1, 6, 14, tzinfo=UTC),
             "end_time": datetime(2030, 1, 6, 15, tzinfo=UTC),
+            "checkin_deadline": None,
             "status": "NO_SHOW",
         }
 
@@ -30,6 +31,7 @@ class PersonalReservationSchemaTests(unittest.TestCase):
             "id": "9007199254740993", "resourceId": "9007199254740995",
             "resource": None, "startTime": "2030-01-06T14:00:00Z",
             "endTime": "2030-01-06T15:00:00Z", "status": "NO_SHOW",
+            "checkinDeadline": None,
         }]})
 
     def test_resource_must_be_explicit_even_when_null(self):
@@ -38,7 +40,7 @@ class PersonalReservationSchemaTests(unittest.TestCase):
             PersonalReservation(**self.fields)
 
     def test_timestamps_require_timezone_information(self):
-        for field in ("start_time", "end_time"):
+        for field in ("start_time", "end_time", "checkin_deadline"):
             with self.subTest(field=field):
                 fields = {**self.fields, field: datetime(2030, 1, 6, 14)}
                 with self.assertRaises(ValidationError):

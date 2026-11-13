@@ -1,12 +1,13 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import App from "../../App";
 import { AuthContext, type AuthState } from "../auth/context";
 import { ApiError } from "../auth/api";
 import { CheckInPage } from "./CheckInPage";
-import type { ReservationCheckedIn } from "./api";
+import type { PersonalReservation, ReservationCheckedIn } from "./api";
+import { formatTimeRange } from "./format";
 
 function authFor(request: (path: string, options?: RequestInit) => Promise<unknown>, role: "student" | "administrator" = "student"): AuthState {
   return {
@@ -17,8 +18,8 @@ function authFor(request: (path: string, options?: RequestInit) => Promise<unkno
   };
 }
 
-function page(auth: AuthState, app = false) {
-  return <MemoryRouter initialEntries={["/check-in"]}>
+function page(auth: AuthState, app = false, url = "/check-in") {
+  return <MemoryRouter initialEntries={[url]}>
     <AuthContext.Provider value={auth}>{app ? <App /> : <CheckInPage />}</AuthContext.Provider>
   </MemoryRouter>;
 }
@@ -42,6 +43,102 @@ const result: ReservationCheckedIn = { id: "9223372036854775807", status: "ACTIV
 beforeEach(() => { vi.spyOn(document, "hasFocus").mockReturnValue(true); });
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+const selectedRoom: PersonalReservation = {
+  id: "9007199254740993", resourceId: "123",
+  resource: { id: "123", name: "Library room", kind: "ROOM", location: "Library" },
+  startTime: "2026-10-26T15:00:00Z", endTime: "2026-10-26T16:00:00Z",
+  checkinDeadline: "2026-10-26T15:23:00Z", status: "CONFIRMED",
+};
+const secondRoom: PersonalReservation = {
+  ...selectedRoom, id: "9223372036854775807", resourceId: "456",
+  resource: { id: "456", name: "Science room", kind: "ROOM", location: "Science building" },
+};
+
+it.each([selectedRoom, secondRoom])("selects and submits the exact large ID $id from two bookings", async (booking) => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-26T15:20:00Z"));
+  const request = vi.fn().mockResolvedValueOnce({ items: [selectedRoom, secondRoom] })
+    .mockResolvedValueOnce({ ...result, id: booking.id });
+  render(page(authFor(request), false, `/check-in?reservationId=${booking.id}`));
+  expect(screen.getByRole("status").textContent).toContain("Loading your reservation");
+  await screen.findByRole("heading", { name: booking.resource!.name });
+  expect(screen.queryByLabelText("Reservation ID")).toBeNull();
+  expect(screen.getByText(booking.resource!.location)).toBeTruthy();
+  expect(screen.getByText(formatTimeRange(booking.startTime, booking.endTime), { normalizer: (text) => text })).toBeTruthy();
+  expect(document.querySelector("time")?.getAttribute("datetime")).toBe(booking.checkinDeadline);
+  fireEvent.change(screen.getByLabelText("Simulated room QR"), { target: { value: `room:${booking.resourceId}` } });
+  submit();
+  await screen.findByText(`Check-in recorded for reservation ${booking.id}.`);
+  expect(request).toHaveBeenNthCalledWith(1, "/v1/reservations", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  expect(request).toHaveBeenNthCalledWith(2, `/v1/reservations/${booking.id}/check-in`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ qrPayload: `room:${booking.resourceId}` }),
+  });
+});
+
+it.each(["9007199254740992", "09007199254740993", ""])("rejects an unknown or non-exact ID '%s'", async (id) => {
+  const request = vi.fn().mockResolvedValueOnce({ items: [selectedRoom, secondRoom] });
+  render(page(authFor(request), false, `/check-in?reservationId=${id}`));
+  await screen.findByText(/This reservation is unavailable for check-in/);
+  expect(screen.getByRole("link", { name: "Back to My Reservations" }).getAttribute("href")).toBe("/my-reservations");
+  expect(screen.queryByRole("form")).toBeNull();
+  expect(screen.queryByText("Library room")).toBeNull();
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { status: "ACTIVE" },
+  { resource: { ...selectedRoom.resource!, kind: "EQUIPMENT" as const } },
+  { checkinDeadline: null },
+  { checkinDeadline: selectedRoom.startTime },
+  { startTime: "2026-10-26T15:01:00Z" },
+  { resource: null },
+])("rejects an ineligible selected booking %j", async (fields) => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse(selectedRoom.startTime));
+  const request = vi.fn().mockResolvedValueOnce({ items: [{ ...selectedRoom, ...fields }] });
+  render(page(authFor(request), false, `/check-in?reservationId=${selectedRoom.id}`));
+  await screen.findByText(/This reservation is unavailable for check-in/);
+  expect(screen.queryByRole("form")).toBeNull();
+  expect(screen.getByRole("link", { name: "Back to My Reservations" })).toBeTruthy();
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("rejects a selected booking that reaches its deadline before submission", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(selectedRoom.startTime));
+  const request = vi.fn().mockResolvedValueOnce({ items: [selectedRoom] });
+  render(page(authFor(request), false, `/check-in?reservationId=${selectedRoom.id}`));
+  await screen.findByRole("form");
+  fireEvent.change(screen.getByLabelText("Simulated room QR"), { target: { value: "room:123" } });
+  clock.mockReturnValue(Date.parse(selectedRoom.checkinDeadline!));
+  submit();
+  expect(screen.getByText(/This reservation is unavailable for check-in/)).toBeTruthy();
+  expect(screen.queryByRole("form")).toBeNull();
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("shows a return link when owner history cannot be loaded", async () => {
+  const request = vi.fn().mockRejectedValueOnce(new Error("Offline"));
+  render(page(authFor(request), false, `/check-in?reservationId=${selectedRoom.id}`));
+  await screen.findByText(/We couldn't load your reservations/);
+  expect(screen.getByRole("link", { name: "Back to My Reservations" })).toBeTruthy();
+  expect(screen.queryByRole("form")).toBeNull();
+});
+
+it("resets selection and QR input when navigating to a different booking", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse(selectedRoom.startTime));
+  const request = vi.fn().mockResolvedValue({ items: [selectedRoom, secondRoom] });
+  render(<MemoryRouter initialEntries={[`/check-in?reservationId=${selectedRoom.id}`]}>
+    <AuthContext.Provider value={authFor(request)}>
+      <Link to={`/check-in?reservationId=${secondRoom.id}`}>Choose second booking</Link>
+      <CheckInPage />
+    </AuthContext.Provider>
+  </MemoryRouter>);
+  await screen.findByRole("heading", { name: "Library room" });
+  fireEvent.change(screen.getByLabelText("Simulated room QR"), { target: { value: "room:123" } });
+  fireEvent.click(screen.getByRole("link", { name: "Choose second booking" }));
+  await screen.findByRole("heading", { name: "Science room" });
+  expect((screen.getByLabelText("Simulated room QR") as HTMLInputElement).value).toBe("");
+});
 
 it.each(["student", "administrator"] as const)("opens /check-in and its navigation for %s without fetching history", role => {
   const request = vi.fn();

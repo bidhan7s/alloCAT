@@ -11,6 +11,7 @@ import { formatTimeRange } from "./format";
 import { MyReservationsPage } from "./MyReservationsPage";
 
 const reservation: PersonalReservation = {
+  checkinDeadline: null,
   id: "17", resourceId: "3",
   resource: { id: "3", name: "Study room", kind: "ROOM", location: "Library" },
   startTime: new Date(Date.now() + 60_000).toISOString(),
@@ -326,4 +327,45 @@ it("removes the cancel action when the start time arrives without reloading the 
   expect(screen.getByRole("button", { name: /Cancel reservation for/ })).toBeTruthy();
   await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
   expect(screen.queryByRole("button", { name: /Cancel reservation for/ })).toBeNull();
+});
+
+it("shows Check in at exact start and removes it at the stored deadline without reloading", async () => {
+  vi.useFakeTimers();
+  const start = Date.now() + 60_000;
+  const request = vi.fn<ApiRequest>().mockResolvedValueOnce({ items: [{
+    ...reservation,
+    startTime: new Date(start).toISOString(),
+    checkinDeadline: new Date(start + 23 * 60_000).toISOString(),
+  }] });
+  mount(request);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(screen.queryByRole("link", { name: "Check in" })).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(59_999); });
+  expect(screen.getByRole("link", { name: "Check in" }).getAttribute("href"))
+    .toBe("/check-in?reservationId=17");
+  await act(async () => { await vi.advanceTimersByTimeAsync(23 * 60_000 - 1); });
+  expect(screen.getByRole("link", { name: "Check in" })).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(screen.queryByRole("link", { name: "Check in" })).toBeNull();
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("links two eligible room cards to their own exact string IDs and excludes equipment", async () => {
+  const startTime = new Date(Date.now() - 60_000).toISOString();
+  const checkinDeadline = new Date(Date.now() + 22 * 60_000).toISOString();
+  const room = { ...reservation, startTime, checkinDeadline };
+  const request = vi.fn<ApiRequest>().mockResolvedValueOnce({ items: [
+    { ...room, id: "9007199254740993" },
+    { ...room, id: "9223372036854775807" },
+    { ...room, id: "19", resource: { ...reservation.resource!, kind: "EQUIPMENT" } },
+  ] });
+  mount(request);
+  await screen.findAllByRole("heading", { name: "Study room" });
+  const cards = screen.getAllByRole("article");
+  expect(within(cards[0]).getByRole("link", { name: "Check in" }).getAttribute("href"))
+    .toBe("/check-in?reservationId=9007199254740993");
+  expect(within(cards[1]).getByRole("link", { name: "Check in" }).getAttribute("href"))
+    .toBe("/check-in?reservationId=9223372036854775807");
+  expect(within(cards[2]).queryByRole("link", { name: "Check in" })).toBeNull();
+  expect(screen.getAllByRole("link", { name: "Check in" })).toHaveLength(2);
 });

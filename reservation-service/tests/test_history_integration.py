@@ -76,6 +76,7 @@ class HistoryIntegrationTests(unittest.TestCase):
         return SimpleNamespace(
             id=reservation_id, user_id=17, resource_id=12,
             start_time=start, end_time=start + timedelta(hours=1), status="CONFIRMED",
+            checkin_deadline=start + timedelta(minutes=23),
         )
 
     def get(self):
@@ -97,11 +98,13 @@ class HistoryIntegrationTests(unittest.TestCase):
                 "id": "43", "resourceId": "12", "resource": self.summary,
                 "startTime": "2030-01-06T10:00:00Z",
                 "endTime": "2030-01-06T11:00:00Z", "status": "CONFIRMED",
+                "checkinDeadline": "2030-01-06T10:23:00Z",
             },
             {
                 "id": "42", "resourceId": "12", "resource": self.summary,
                 "startTime": "2030-01-06T09:00:00Z",
                 "endTime": "2030-01-06T10:00:00Z", "status": "CONFIRMED",
+                "checkinDeadline": "2030-01-06T09:23:00Z",
             },
         ]})
         self.assertEqual(
@@ -129,7 +132,25 @@ class HistoryIntegrationTests(unittest.TestCase):
             "startTime": "2030-01-06T09:00:00Z",
             "endTime": "2030-01-06T10:00:00Z",
             "status": "NO_SHOW",
+            "checkinDeadline": "2030-01-06T09:23:00Z",
         }]})
+        self.assert_read_only()
+
+    def test_equipment_history_returns_null_checkin_deadline(self):
+        reservation = self.reservation()
+        reservation.checkin_deadline = None
+        self.rows = [reservation]
+        self.resource_response = httpx.Response(
+            200, json={**self.summary, "kind": "EQUIPMENT", "status": "ACTIVE"},
+        )
+
+        response = self.get()
+
+        self.assertEqual(response.status_code, 200, response.text)
+        item = response.json()["items"][0]
+        self.assertEqual(item["resource"]["kind"], "EQUIPMENT")
+        self.assertIn("checkinDeadline", item)
+        self.assertIsNone(item["checkinDeadline"])
         self.assert_read_only()
 
     def test_empty_history_does_not_call_resource_api(self):
@@ -200,6 +221,9 @@ class HistoryIntegrationTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in items], ["43", "42"])
         self.assertTrue(all(item["resource"] is None for item in items))
         self.assertTrue(all(item["resourceId"] == "12" for item in items))
+        self.assertEqual([item["checkinDeadline"] for item in items], [
+            "2030-01-06T10:23:00Z", "2030-01-06T09:23:00Z",
+        ])
         self.assertEqual(len(self.requests), 2)
         self.assert_read_only()
 

@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, status
+from fastapi import APIRouter, Depends, Path, Response, status
 from sqlalchemy.exc import DisconnectionError, InterfaceError, OperationalError, TimeoutError
 from sqlalchemy.orm import Session
 
@@ -25,7 +25,9 @@ from app.modules.reservations.dependencies import (
     get_personal_reservations_context,
 )
 from app.modules.reservations.errors import ReservationContractRoute, reservation_error
+from app.modules.reservations.qr import generate_room_qr_svg
 from app.modules.reservations.schemas import (
+    MAX_RESOURCE_ID,
     PersonalReservationsResponse,
     BookingRulesResponse,
     ReservationCancelled,
@@ -47,6 +49,24 @@ reservations_router = APIRouter(
     tags=["reservations"],
     route_class=ReservationContractRoute,
 )
+
+
+@reservations_router.get(
+    "/rooms/{resource_id}/qr",
+    response_class=Response,
+    responses={200: {"content": {"image/svg+xml": {}}}},
+)
+def room_qr(
+    resource_id: Annotated[int, Path(gt=0, le=MAX_RESOURCE_ID)],
+    context: Annotated[BookingContext, Depends(get_booking_context)],
+) -> Response:
+    """Render a static room QR for an authenticated student or administrator."""
+    resource = context.get_resource(resource_id)
+    if resource is None:
+        raise reservation_error(404, "RESOURCE_NOT_FOUND", "That resource could not be found.")
+    if resource.kind != "ROOM":
+        raise reservation_error(409, "RESOURCE_NOT_ROOM", "Only rooms have room QR codes.")
+    return Response(content=generate_room_qr_svg(resource_id), media_type="image/svg+xml")
 
 
 @reservations_router.get("/booking-rules", response_model=BookingRulesResponse)
