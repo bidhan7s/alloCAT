@@ -40,7 +40,7 @@ class PersonalReservationSchemaTests(unittest.TestCase):
             PersonalReservation(**self.fields)
 
     def test_timestamps_require_timezone_information(self):
-        for field in ("start_time", "end_time"):
+        for field in ("start_time", "end_time", "checkin_deadline"):
             with self.subTest(field=field):
                 fields = {**self.fields, field: datetime(2030, 1, 6, 14)}
                 with self.assertRaises(ValidationError):
