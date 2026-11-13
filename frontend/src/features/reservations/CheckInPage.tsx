@@ -1,24 +1,64 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { useAuth } from "../auth/context";
-import { checkInReservation, type ReservationCheckedIn } from "./api";
+import { checkInReservation, getPersonalReservations, type PersonalReservation, type ReservationCheckedIn } from "./api";
+import { canCheckInReservation } from "./eligibility";
+import { formatTimeRange } from "./format";
 
 type Field = "reservationId" | "qrPayload";
 type Feedback = { result?: ReservationCheckedIn; error?: string; field?: Field; focus: boolean };
 
 export function CheckInPage() {
   const { user, status } = useAuth();
-  return status === "authenticated" && user
-    ? <CheckInForm key={`${user.id}:${user.role}`} />
-    : null;
+  const [params] = useSearchParams();
+  const reservationId = params.get("reservationId");
+  if (status !== "authenticated" || !user) return null;
+  const sessionKey = JSON.stringify([user.id, user.role, reservationId]);
+  return reservationId === null
+    ? <CheckInForm key={sessionKey} />
+    : <SelectedCheckIn key={sessionKey} reservationId={reservationId} />;
 }
 
-function CheckInForm() {
+function SelectionMessage({ children }: { children: string }) {
+  return <section className="page-container max-w-2xl">
+    <h1>Check in</h1>
+    <p role="status">{children}</p>
+    <Link to="/my-reservations">Back to My Reservations</Link>
+  </section>;
+}
+
+function SelectedCheckIn({ reservationId }: { reservationId: string }) {
   const { request } = useAuth();
-  const [reservationId, setReservationId] = useState("");
+  const [selected, setSelected] = useState<PersonalReservation | null>();
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    void getPersonalReservations(request, controller.signal).then((response) => {
+      if (active) setSelected(response.items.find((item) => item.id === reservationId) ?? null);
+    }).catch(() => {
+      if (active) setError("We couldn't load your reservations. Please try again from My Reservations.");
+    });
+    return () => { active = false; controller.abort(); };
+  }, [request, reservationId]);
+
+  if (error) return <SelectionMessage>{error}</SelectionMessage>;
+  if (selected === undefined) return <p role="status">Loading your reservation…</p>;
+  if (!selected || !canCheckInReservation(selected, Date.now())) {
+    return <SelectionMessage>This reservation is unavailable for check-in. Choose an eligible room booking from My Reservations.</SelectionMessage>;
+  }
+  return <CheckInForm selected={selected} />;
+}
+
+function CheckInForm({ selected }: { selected?: PersonalReservation }) {
+  const { request } = useAuth();
+  const [reservationId, setReservationId] = useState(selected?.id ?? "");
   const [qrPayload, setQrPayload] = useState("");
   const [pending, setPending] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [selectionUnavailable, setSelectionUnavailable] = useState(false);
   const submitting = useRef(false);
   const revision = useRef(0);
   const mounted = useRef(false);
@@ -52,6 +92,10 @@ function CheckInForm() {
     event.preventDefault();
     if (submitting.current) return;
     clearFeedback();
+    if (selected && !canCheckInReservation(selected, Date.now())) {
+      setSelectionUnavailable(true);
+      return;
+    }
     // Compare decimal strings without converting bigint IDs to JavaScript numbers.
     if (!/^[1-9]\d{0,18}$/.test(reservationId)
       || (reservationId.length === 19 && reservationId > "9223372036854775807")) {
@@ -81,7 +125,7 @@ function CheckInForm() {
     };
     stopTracking.current = stop;
     try {
-      const result = await checkInReservation(request, reservationId, qrPayload);
+      const result = await checkInReservation(request, selected?.id ?? reservationId, qrPayload);
       if (mounted.current && revision.current === submittedRevision) setFeedback({ result, focus: !moved && document.hasFocus() });
     } catch (failure) {
       if (mounted.current && revision.current === submittedRevision) {
@@ -100,21 +144,37 @@ function CheckInForm() {
     dateStyle: "medium", timeStyle: "long",
   }).format(new Date(result.checkedInAt)) : "";
 
+  if (selectionUnavailable) {
+    return <SelectionMessage>This reservation is unavailable for check-in. Choose an eligible room booking from My Reservations.</SelectionMessage>;
+  }
+
   return (
     <section className="page-container max-w-2xl" aria-labelledby="check-in-title">
       <header className="page-heading">
         <h1 id="check-in-title">Check in</h1>
         <p>Check in to your own room reservation using its room QR text.</p>
       </header>
+      {selected && <div className="mb-4">
+        <h2>{selected.resource?.name}</h2>
+        <p>{selected.resource?.location}</p>
+        <dl>
+          <dt>Reserved time (local time)</dt>
+          <dd>{formatTimeRange(selected.startTime, selected.endTime)}</dd>
+          <dt>Check-in deadline (local time)</dt>
+          <dd><time dateTime={selected.checkinDeadline!}>{new Intl.DateTimeFormat(undefined, {
+            dateStyle: "medium", timeStyle: "long",
+          }).format(new Date(selected.checkinDeadline!))}</time></dd>
+        </dl>
+      </div>}
       <form noValidate aria-label="Room check-in" onSubmit={(event) => void submit(event)} className="space-y-4">
-        <div>
+        {!selected && <div>
           <label htmlFor="check-in-reservation">Reservation ID</label>
           <input ref={reservationInput} id="check-in-reservation" type="text" inputMode="numeric" required
             aria-invalid={fieldError === "reservationId" || undefined}
             aria-describedby={fieldError === "reservationId" ? "check-in-field-error" : undefined}
             value={reservationId} onChange={(event) => { clearFeedback(); setReservationId(event.target.value); }} />
           {fieldError === "reservationId" && <p id="check-in-field-error" className="field-error">{feedback?.error}</p>}
-        </div>
+        </div>}
         <div>
           <label htmlFor="check-in-qr">Simulated room QR</label>
           <input ref={qrInput} id="check-in-qr" type="text" required maxLength={24}
