@@ -4,6 +4,7 @@ import { canCancelReservation } from "./eligibility";
 
 const now = Date.parse("2026-10-23T12:00:00Z");
 const reservation: PersonalReservation = {
+  checkinDeadline: null,
   id: "1", resourceId: "2", resource: null,
   startTime: "2026-10-23T13:00:00Z", endTime: "2026-10-23T14:00:00Z", status: "CONFIRMED",
 };

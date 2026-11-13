@@ -11,6 +11,7 @@ import { formatTimeRange } from "./format";
 import { MyReservationsPage } from "./MyReservationsPage";
 
 const reservation: PersonalReservation = {
+  checkinDeadline: null,
   id: "17", resourceId: "3",
   resource: { id: "3", name: "Study room", kind: "ROOM", location: "Library" },
   startTime: new Date(Date.now() + 60_000).toISOString(),

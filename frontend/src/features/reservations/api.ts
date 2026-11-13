@@ -30,6 +30,7 @@ export interface PersonalReservation {
   resource: ReservationResource | null;
   startTime: string;
   endTime: string;
+  checkinDeadline: string | null;
   status: string;
 }
 
