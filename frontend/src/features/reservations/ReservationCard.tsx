@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 
 import { useAuth } from "../auth/context";
 import { cancelReservation, type PersonalReservation, type PersonalReservationsResponse } from "./api";
-import { canCancelReservation } from "./eligibility";
+import { canCancelReservation, canCheckInReservation } from "./eligibility";
 import { formatTimeRange } from "./format";
 
 const statusDisplay: Record<string, { label: string; className: string }> = {
@@ -41,11 +42,15 @@ export function ReservationCard({ reservation }: { reservation: PersonalReservat
   });
 
   useEffect(() => {
-    const remaining = Date.parse(reservation.startTime) - Date.now();
-    if (reservation.status !== "CONFIRMED" || !Number.isFinite(remaining) || remaining <= 0) return;
+    if (reservation.status !== "CONFIRMED") return;
+    const currentTime = Date.now();
+    const boundaries = [Date.parse(reservation.startTime), Date.parse(reservation.checkinDeadline ?? "")];
+    const nextBoundary = Math.min(...boundaries.filter((time) => time > currentTime));
+    const remaining = nextBoundary - currentTime;
+    if (!Number.isFinite(remaining)) return;
     const timer = window.setTimeout(() => setNow(Date.now()), Math.min(remaining, 2_147_483_647));
     return () => window.clearTimeout(timer);
-  }, [reservation.startTime, reservation.status, now]);
+  }, [reservation.startTime, reservation.checkinDeadline, reservation.status, now]);
 
   useEffect(() => {
     if (!canCancelReservation(reservation, now) && !submitting.current && dialog.current?.open) {
@@ -115,6 +120,14 @@ export function ReservationCard({ reservation }: { reservation: PersonalReservat
           </time>
         </dd>
       </dl>
+      {canCheckInReservation(reservation, now) && (
+        <Link
+          to={`/check-in?reservationId=${encodeURIComponent(reservation.id)}`}
+          className="button primary-button mt-4 inline-flex"
+        >
+          Check in
+        </Link>
+      )}
       {canCancelReservation(reservation, now) && (
         <button
           ref={cancelButton}
