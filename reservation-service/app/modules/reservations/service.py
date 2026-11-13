@@ -15,6 +15,7 @@ from app.models import CheckIn, Reservation, ResourceAllocation
 from app.modules.reservations.account_limit import enforce_account_reservation_limit
 from app.modules.reservations.errors import reservation_error
 from app.modules.reservations.qr import parse_room_qr_payload
+from app.modules.reservations.queue_release import protect_released_capacity
 from app.modules.reservations.schemas import (
     PersonalReservation,
     PersonalReservationsResponse,
@@ -126,6 +127,7 @@ def cancel_reservation(
         reservation.cancelled_at = now
         reservation.released_at = now
         allocation.released_at = now
+        protect_released_capacity(db, reservation, now, reason="CANCELLATION")
         result = {
             "id": str(reservation.id),
             "status": "CANCELLED",

@@ -1,0 +1,15 @@
+.git
+.agents
+.codex
+.aws
+docs
+frontend
+**/.env
+**/.env.*
+**/.venv
+**/venv
+**/node_modules
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache

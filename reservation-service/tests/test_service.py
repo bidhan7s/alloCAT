@@ -95,7 +95,7 @@ class BookingServiceTests(unittest.TestCase):
         # Empty only this test suite's temporary tables.
         with self.engine.begin() as connection:
             connection.execute(text(
-                "TRUNCATE check_ins, resource_allocations, reservations "
+                "TRUNCATE offers, queue_selection_attempts, queue_processing_operations, check_ins, resource_allocations, reservations "
                 "RESTART IDENTITY"
             ))
 
@@ -198,15 +198,15 @@ class BookingServiceTests(unittest.TestCase):
             frozenset({1}),
         )
 
-    def test_batch_availability_updates_after_cancellation_and_rebooking(self):
+    def test_batch_availability_stays_blocked_during_queue_processing(self):
         reservation = self._book()
         self.assertEqual(self._unavailable([1]), frozenset({1}))
 
         self._cancel(reservation["id"])
-        self.assertEqual(self._unavailable([1]), frozenset())
-
-        self._book()
         self.assertEqual(self._unavailable([1]), frozenset({1}))
+        with self.assertRaises(HTTPException) as caught:
+            self._book()
+        self.assertEqual(caught.exception.status_code, 409)
 
     def test_batch_availability_does_not_release_a_past_deadline_allocation(self):
         self._book()
@@ -219,36 +219,61 @@ class BookingServiceTests(unittest.TestCase):
             )
 
     def test_batch_availability_includes_offers_and_deduplicates_resource_ids(self):
-        from app.models import ResourceAllocation
+        from app.models import (
+            Offer, QueueProcessingOperation, QueueSelectionAttempt, Reservation, ResourceAllocation,
+        )
 
-        # Adjacent offers can both overlap a larger search interval.
         with Session(self.engine) as session:
-            session.add_all([
-                ResourceAllocation(
-                    resource_id=1, offer_id=81, start_time=START,
-                    end_time=START + timedelta(minutes=30),
-                ),
-                ResourceAllocation(
-                    resource_id=1, offer_id=82,
-                    start_time=START + timedelta(minutes=30), end_time=END,
-                ),
-                ResourceAllocation(
-                    resource_id=2, offer_id=83, start_time=START, end_time=END,
-                    released_at=NOW,
-                ),
-            ])
+            for resource_id, start, end, released in (
+                (1, START, START + timedelta(minutes=30), False),
+                (1, START + timedelta(minutes=30), END, False),
+                (2, START, END, True),
+            ):
+                source = Reservation(user_id=7, resource_id=resource_id, start_time=start,
+                                     end_time=end, status="CANCELLED", cancelled_at=NOW, released_at=NOW)
+                session.add(source)
+                session.flush()
+                operation = QueueProcessingOperation(
+                    source_reservation_id=source.id, release_reason="CANCELLATION",
+                    resource_id=resource_id, queue_start=start, queue_end=end,
+                    protected_start=start, protected_end=end, status="COMPLETED", finished_at=NOW,
+                )
+                session.add(operation)
+                session.flush()
+                attempt = QueueSelectionAttempt(
+                    operation_id=uuid4(), queue_processing_id=operation.id, attempt_number=1,
+                    status="ACKNOWLEDGED", selected_entry_id=source.id, selected_user_id=7,
+                    finished_at=NOW,
+                )
+                session.add(attempt)
+                session.flush()
+                offer = Offer(
+                    selection_operation_id=attempt.operation_id, waitlist_entry_id=source.id,
+                    user_id=7, resource_id=resource_id, queue_start=start, queue_end=end,
+                    start_time=start, end_time=end, created_at=NOW, acknowledged_at=NOW,
+                    ready_at=NOW, expires_at=NOW + timedelta(minutes=5),
+                    status="INVALIDATED" if released else "PENDING",
+                    closed_at=NOW if released else None,
+                    close_reason="RESOURCE_INELIGIBLE" if released else None,
+                )
+                session.add(offer)
+                session.flush()
+                session.add(ResourceAllocation(
+                    resource_id=resource_id, offer_id=offer.id, start_time=start, end_time=end,
+                    released_at=NOW if released else None,
+                ))
             session.commit()
 
         self.assertEqual(self._unavailable([1, 2]), frozenset({1}))
 
     def test_batch_availability_checks_500_resources_with_one_database_query(self):
-        from app.models import ResourceAllocation
+        from app.models import Reservation, ResourceAllocation
 
         with Session(self.engine) as session:
             session.add_all([
-                ResourceAllocation(
-                    resource_id=resource_id, offer_id=resource_id,
-                    start_time=START, end_time=END,
+                Reservation(
+                    user_id=7, resource_id=resource_id, start_time=START, end_time=END,
+                    allocation=ResourceAllocation(resource_id=resource_id, start_time=START, end_time=END),
                 )
                 for resource_id in range(1, 501, 2)
             ])
@@ -336,11 +361,25 @@ class BookingServiceTests(unittest.TestCase):
 
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json()["items"], [
-                    {"resourceId": "1", "isAvailable": cancelled},
+                    {"resourceId": "1", "isAvailable": False},
                     {"resourceId": "2", "isAvailable": True},
                 ])
         self.assertEqual(len(requests), 2)
-        self.assertEqual(self._counts(), (1, 1))
+        self.assertEqual(self._counts(), (1, 2))
+        with self.engine.connect() as connection:
+            allocation_owners = connection.execute(text(
+                "SELECT reservation_id, queue_operation_id, released_at "
+                "FROM resource_allocations ORDER BY id"
+            )).all()
+            operation_id = connection.scalar(text(
+                "SELECT id FROM queue_processing_operations "
+                "WHERE source_reservation_id = :id AND status = 'PROCESSING'"
+            ), {"id": int(reservation["id"])})
+        self.assertIsNotNone(operation_id)
+        self.assertEqual(allocation_owners, [
+            (int(reservation["id"]), None, NOW),
+            (None, operation_id, None),
+        ])
 
     def _cancellation_snapshot(self, reservation_id):
         with self.engine.connect() as connection:
@@ -487,15 +526,15 @@ class BookingServiceTests(unittest.TestCase):
         self.assertEqual(reservation["released_at"], retry_time)
         self.assertEqual(allocation["released_at"], retry_time)
 
-    def test_cancellation_makes_slot_available_for_another_student(self):
+    def test_cancellation_protects_slot_from_another_student(self):
         booking = self._book()
         with self.assertRaises(HTTPException) as caught:
             self._book(user_id=8)
         self.assertEqual(caught.exception.status_code, 409)
         self._cancel(booking["id"])
-        replacement = self._book(user_id=8)
-        self.assertNotEqual(replacement["id"], booking["id"])
-        self.assertEqual(replacement["status"], "CONFIRMED")
+        with self.assertRaises(HTTPException) as held:
+            self._book(user_id=8)
+        self.assertEqual(held.exception.status_code, 409)
         reservation, allocation = self._cancellation_snapshot(booking["id"])
         self.assertEqual(reservation["status"], "CANCELLED")
         self.assertEqual(allocation["released_at"], NOW)
@@ -2375,7 +2414,15 @@ class BookingServiceTests(unittest.TestCase):
             )).all()
             allocations = connection.execute(text(
                 "SELECT reservation_id, released_at "
-                "FROM resource_allocations ORDER BY reservation_id"
+                "FROM resource_allocations WHERE reservation_id IS NOT NULL "
+                "ORDER BY reservation_id"
+            )).all()
+            processing = connection.execute(text(
+                "SELECT q.source_reservation_id, q.status, q.close_reason, "
+                "a.start_time, a.end_time, a.released_at "
+                "FROM queue_processing_operations q "
+                "LEFT JOIN resource_allocations a ON a.queue_operation_id = q.id "
+                "ORDER BY q.source_reservation_id"
             )).all()
 
         self.assertEqual(
@@ -2394,6 +2441,11 @@ class BookingServiceTests(unittest.TestCase):
                 (reservation_ids[2], deadlines[2]),
             ],
         )
+        self.assertEqual(processing, [
+            (reservation_ids[0], "CLOSED", "INTERVAL_ENDED", None, None, None),
+            (reservation_ids[2], "PROCESSING", None, deadlines[2],
+             START + timedelta(hours=5), None),
+        ])
 
     def test_mark_no_show_failure_after_flush_rolls_back_both_records(self):
         result = self._book()

@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKeyConstraint,
     Identity,
+    Index,
     func,
     text,
 )
@@ -30,8 +31,8 @@ class ResourceAllocation(Base):
     start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     reservation_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
-    # Preserve the existing column even though offers are outside this task.
     offer_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
+    queue_operation_id: Mapped[int | None] = mapped_column(BigInteger)
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -48,6 +49,23 @@ class ResourceAllocation(Base):
             name="ex_resource_allocations_no_overlap",
         ),
         ForeignKeyConstraint(
+            ["offer_id", "resource_id", "start_time", "end_time"],
+            ["offers.id", "offers.resource_id", "offers.start_time", "offers.end_time"],
+            name="fk_resource_allocations_offer",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["queue_operation_id", "resource_id", "start_time", "end_time"],
+            ["queue_processing_operations.id", "queue_processing_operations.resource_id",
+             "queue_processing_operations.protected_start", "queue_processing_operations.protected_end"],
+            name="fk_resource_allocations_queue_operation",
+            ondelete="RESTRICT",
+        ),
+        Index(
+            "uq_resource_allocations_live_operation", "queue_operation_id", unique=True,
+            postgresql_where=text("released_at IS NULL AND queue_operation_id IS NOT NULL"),
+        ),
+        ForeignKeyConstraint(
             ["reservation_id", "resource_id", "start_time", "end_time"],
             [
                 "reservations.id", "reservations.resource_id",
@@ -62,7 +80,7 @@ class ResourceAllocation(Base):
             name="ck_resource_allocations_finite_times",
         ),
         CheckConstraint(
-            "num_nonnulls(reservation_id, offer_id) = 1",
+            "num_nonnulls(reservation_id, offer_id, queue_operation_id) = 1",
             name="ck_resource_allocations_one_owner",
         ),
     )

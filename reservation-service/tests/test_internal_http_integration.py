@@ -26,6 +26,10 @@ def live_backend():
     database_url = os.getenv("MIGRATION_TEST_DATABASE_URL")
     if not database_url:
         pytest.skip("Set MIGRATION_TEST_DATABASE_URL for real internal HTTP checks")
+    assert (ROOT / "alembic.ini").is_file() and (ROOT / "backend" / "app" / "main.py").is_file(), (
+        "Internal HTTP checks require Backend source and root migrations beside reservation-service; "
+        "build reservation-service/Dockerfile.test from the repository root"
+    )
     schema = f"test_internal_http_{uuid4().hex}"
     admin = create_engine(database_url)
     with admin.begin() as connection:
@@ -40,10 +44,10 @@ def live_backend():
             "BACKEND_INTERNAL_TOKEN": token, "JWT_SECRET": "internal-http-jwt-tests-" * 3,
         }
         migration = subprocess.run(
-            [sys.executable, "-m", "alembic", "-c", "alembic.ini", "upgrade", "head"],
+            [sys.executable, "-m", "alembic", "-c", str(ROOT / "alembic.ini"), "upgrade", "head"],
             cwd=ROOT, env=environment, capture_output=True, text=True, timeout=60,
         )
-        assert migration.returncode == 0, migration.stderr
+        assert migration.returncode == 0, migration.stdout + migration.stderr
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]

@@ -1,5 +1,6 @@
 import unittest
 from datetime import UTC, datetime, timedelta
+from threading import Event
 from unittest.mock import Mock, patch
 
 from app import worker
@@ -10,6 +11,50 @@ class StopLoop(Exception):
 
 
 class WorkerTests(unittest.TestCase):
+    def test_slow_offer_pass_does_not_block_polling_or_start_another_pass(self):
+        entered, release = Event(), Event()
+        settings = Mock()
+
+        def slow_offer(*args, **kwargs):
+            entered.set()
+            if not release.wait(timeout=5):
+                raise RuntimeError("test did not release offer pass")
+
+        def poll(factory, *, process_offers):
+            try:
+                process_offers()
+                self.assertTrue(entered.wait(timeout=3))
+                # This callback must return while the first remote pass is blocked.
+                process_offers()
+                self.assertEqual(offers.call_count, 1)
+            finally:
+                release.set()
+
+        with patch.object(worker, "get_settings", return_value=settings), \
+                patch.object(worker, "run_queue_pass", side_effect=slow_offer) as offers, \
+                patch.object(worker, "run_no_show_loop", side_effect=poll):
+            worker.main()
+
+    def test_offer_pass_runs_even_when_no_show_pass_fails(self):
+        offers = Mock()
+        with patch.object(worker, "run_no_show_pass", side_effect=RuntimeError("failed")):
+            with self.assertLogs("app.worker", level="ERROR"):
+                with self.assertRaises(StopLoop):
+                    worker.run_no_show_loop(
+                        Mock(), process_offers=offers, wait=Mock(side_effect=StopLoop),
+                    )
+        offers.assert_called_once_with()
+
+    def test_offer_failure_does_not_stop_no_show_polling(self):
+        with patch.object(worker, "run_no_show_pass") as no_shows:
+            with self.assertLogs("app.worker", level="ERROR"):
+                with self.assertRaises(StopLoop):
+                    worker.run_no_show_loop(
+                        Mock(), process_offers=Mock(side_effect=RuntimeError("failed")),
+                        wait=Mock(side_effect=[None, StopLoop]),
+                    )
+        self.assertEqual(no_shows.call_count, 2)
+
     def test_run_no_show_loop_schedules_from_pass_starts(self):
         simulated_utc = [datetime(2030, 1, 5, 15, tzinfo=UTC)]
         simulated_monotonic = [0.0]

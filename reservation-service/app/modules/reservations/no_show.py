@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import CheckIn, Reservation, ResourceAllocation
+from app.modules.reservations.queue_release import protect_released_capacity
 
 
 def mark_no_show(db: Session, reservation_id: int, as_of: datetime) -> bool:
@@ -51,6 +52,7 @@ def mark_no_show(db: Session, reservation_id: int, as_of: datetime) -> bool:
         reservation.no_show_at = as_of
         reservation.released_at = as_of
         allocation.released_at = as_of
+        protect_released_capacity(db, reservation, as_of, reason="NO_SHOW")
         db.commit()
     except Exception:
         db.rollback()
