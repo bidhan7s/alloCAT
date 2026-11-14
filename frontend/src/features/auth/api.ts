@@ -25,6 +25,9 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
     if (error instanceof DOMException && error.name === "AbortError") throw error;
     throw new ApiError(0, "NETWORK_ERROR", "Unable to connect. Please try again.");
   }
+  if (response.ok && response.headers.get("Content-Type")?.split(";")[0].trim() === "image/svg+xml") {
+    return await response.blob() as T;
+  }
   const body = await response.json().catch(() => null);
   if (!response.ok) {
     const detail = body?.detail;
