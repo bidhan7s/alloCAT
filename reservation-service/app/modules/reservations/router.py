@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.accounts import CurrentAccount
 from app.auth import get_current_account
 from app.core.db import get_db, settings
+from app.modules.reservations.account_limit import MAXIMUM_ACCOUNT_RESERVATIONS
 from app.modules.reservations.availability import unavailable_resource_ids
 from app.modules.reservations.availability_schemas import (
     AvailabilityItem, AvailabilityRequest, AvailabilityResponse,
@@ -57,6 +58,7 @@ def booking_rules(
         minimum_duration_minutes=MIN_DURATION_MINUTES,
         maximum_duration_minutes=settings.reservation_max_duration_minutes,
         advance_days=settings.reservation_advance_days,
+        maximum_account_reservations=MAXIMUM_ACCOUNT_RESERVATIONS,
     )
 
 

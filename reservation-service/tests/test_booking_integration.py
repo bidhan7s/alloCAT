@@ -54,6 +54,9 @@ class BookingIntegrationTests(unittest.TestCase):
 
         self.db = Mock(spec=Session)
         self.db.execute.return_value.first.return_value = None
+        self.db.connection.return_value.get_isolation_level.return_value = "READ COMMITTED"
+        self.db.connection.return_value.connection.dbapi_connection.autocommit = False
+        self.db.scalar.return_value = 0
 
         def refresh(reservation):
             reservation.id = 42
@@ -237,3 +240,18 @@ class BookingIntegrationTests(unittest.TestCase):
             "conflictingStart": START.isoformat(), "conflictingEnd": END.isoformat(),
         })
         self.assert_no_booking_saved()
+
+    def test_both_roles_receive_the_same_account_limit_error_without_writes(self):
+        self.db.scalar.return_value = 2
+        for role in ("student", "administrator"):
+            with self.subTest(role=role):
+                self.db.reset_mock()
+                self.account_response = httpx.Response(200, json={"id": "17", "role": role})
+                response = self.post()
+
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertEqual(response.json()["detail"]["code"], "RESERVATION_LIMIT_REACHED")
+                self.assertIn("two", response.json()["detail"]["message"])
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assert_no_booking_saved()
+                self.db.rollback.assert_called_once()

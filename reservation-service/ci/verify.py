@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
@@ -106,27 +107,36 @@ def main():
             for name, cwd, env, port in (
                 ("backend", ROOT / "backend", backend_env, 8000),
                 ("reservation", SERVICE, reservation_env, 8002),
+                ("reservation-replica", SERVICE, reservation_env, 8003),
             ):
+                # Refuse occupied ports rather than accidentally test a user's
+                # existing service while the child fails to bind its address.
+                with socket.socket() as probe:
+                    probe.bind(("127.0.0.1", port))
                 log = open(Path(directory) / f"{name}.log", "w+")
                 logs.append(log)
                 process = subprocess.Popen(
                     [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
                      "--port", str(port)], cwd=cwd, env=env, stdout=log, stderr=log,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 processes.append(process)
                 wait_for_api(process, f"http://127.0.0.1:{port}/health/ready")
             smoke_env = {
                 **base_env, "LIVE_BACKEND_API_URL": "http://127.0.0.1:8000",
                 "LIVE_RESERVATION_API_URL": "http://127.0.0.1:8002",
+                "LIVE_RESERVATION_REPLICA_API_URL": "http://127.0.0.1:8003",
                 # Required by the shared fixture, unused by this selected smoke test.
                 "LIVE_UNAVAILABLE_API_URL": "http://127.0.0.1:9",
                 "LIVE_BACKEND_DATABASE_URL": backend_url,
                 "LIVE_RESERVATION_DATABASE_URL": reservation_url,
             }
             run(["-m", "unittest", "-v", "test_backend_integration.LiveBackendIntegrationTests."
-                 "test_real_login_booking_history_and_storage_boundaries"],
+                 "test_real_login_booking_history_and_storage_boundaries",
+                 "test_account_limit_integration.LiveAccountLimitIntegrationTests"],
                 SERVICE / "integration", smoke_env)
-            print("PASS: Reservation suite and authenticated service smoke check", flush=True)
+            print("PASS: Reservation suite, authenticated smoke, and account-limit HTTP checks",
+                  flush=True)
         except Exception:
             for log in logs:
                 log.flush()
@@ -136,7 +146,18 @@ def main():
         finally:
             for process in processes:
                 if process.poll() is None:
-                    process.terminate()
+                    if os.name == "nt":
+                        # A Windows venv launcher may own a child interpreter.
+                        # Stop only this launched tree, including its log handles.
+                        stopped = subprocess.run(
+                            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=10, creationflags=subprocess.CREATE_NO_WINDOW,
+                        )
+                        if stopped.returncode and process.poll() is None:
+                            process.kill()
+                    else:
+                        process.terminate()
             for process in processes:
                 try:
                     process.wait(timeout=10)
