@@ -5,6 +5,7 @@ import { useAuth } from "../auth/context";
 import { categoryLabel, featureLabel } from "./options";
 import type { BrowseResource } from "./browseTypes";
 import { waitlistLink } from "../waitlists/api";
+import { DownloadRoomQr } from "./DownloadRoomQr";
 
 export function BrowseDetailPage() {
   const { resourceId = "" } = useParams();
@@ -34,6 +35,8 @@ export function BrowseDetailPage() {
           <div><dt>Features</dt><dd>{resource.features.length ? resource.features.map(featureLabel).join(" · ") : "No features listed."}</dd></div>
           <div><dt>Status</dt><dd>{resource.status.charAt(0) + resource.status.slice(1).toLowerCase()}</dd></div>
         </dl>
+        {user?.role === "administrator" && resource.kind === "ROOM" &&
+          <DownloadRoomQr key={resource.id} roomId={resource.id} />}
         <Link to={`/resources?${new URLSearchParams({ category: resource.category })}`}>Browse all {categoryLabel(resource.category)}</Link>
         <div className="mt-6 space-y-3 border-t border-on-surface/20 pt-6"><h2>Reserve this resource</h2>
           {bookable ? <><p>Select a date and time on the reservation page. Availability is checked when you book.</p>
