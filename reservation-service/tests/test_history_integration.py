@@ -63,7 +63,7 @@ class HistoryIntegrationTests(unittest.TestCase):
         )
         previous = app.dependency_overrides.copy()
         self.addCleanup(setattr, app, "dependency_overrides", previous)
-        # Keep the actual student check, history query, and resource adapter.
+        # Keep the actual account check, history query, and resource adapter.
         app.dependency_overrides = {
             get_db: lambda: self.db,
             get_settings: lambda: settings,
@@ -175,18 +175,20 @@ class HistoryIntegrationTests(unittest.TestCase):
                 self.db.scalars.assert_not_called()
                 self.assert_read_only()
 
-    def test_administrator_cannot_read_student_history(self):
+    def test_administrator_history_uses_verified_owner_not_query_parameter(self):
         self.account_response = httpx.Response(
             200, json={"id": "17", "role": "administrator"},
         )
-        response = self.get()
-
-        self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.json()["detail"]["code"], "STUDENT_ROLE_REQUIRED")
-        self.assertEqual(
-            [request.url.path for request in self.requests], ["/api/v1/users/me"],
+        self.rows = [self.reservation()]
+        response = self.client.get(
+            "/api/v1/reservations?userId=99", headers=self.headers,
         )
-        self.db.scalars.assert_not_called()
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["items"][0]["id"], "42")
+        statement = self.db.scalars.call_args.args[0]
+        self.assertIn("reservations.user_id =", str(statement))
+        self.assertEqual(statement.compile().params["user_id_1"], 17)
         self.assert_read_only()
 
     def test_account_failures_stop_before_history_query(self):
@@ -273,10 +275,18 @@ class HistoryIntegrationTests(unittest.TestCase):
             200, json={"id": "17", "role": "administrator"},
         )
 
-        self.assertEqual(self.get().status_code, 403)
+        self.assertEqual(self.get().status_code, 200)
         self.assertEqual(
             [request.url.path for request in self.requests],
             ["/api/v1/users/me", "/api/v1/users/me"],
         )
+        self.assertEqual(self.db.scalars.call_count, 2)
+        self.assert_read_only()
+
+    def test_inactive_account_cannot_read_history_after_successful_request(self):
+        self.assertEqual(self.get().status_code, 200)
+        self.account_response = httpx.Response(401)
+
+        self.assertEqual(self.get().status_code, 401)
         self.db.scalars.assert_called_once()
         self.assert_read_only()

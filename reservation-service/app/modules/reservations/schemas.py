@@ -106,7 +106,7 @@ class ReservationResourceSummary(BaseModel):
 
 
 class PersonalReservation(BaseModel):
-    """A student's reservation with nullable current resource information."""
+    """An owner's reservation with nullable current resource information."""
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 

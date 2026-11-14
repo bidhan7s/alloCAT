@@ -12,7 +12,6 @@ from app.auth import (
     get_backend_client,
     get_bearer_token,
     get_current_account,
-    require_student,
 )
 from app.core.config import Settings, get_settings
 
@@ -75,7 +74,7 @@ def get_checkin_context(
 
 @dataclass(frozen=True)
 class PersonalReservationsContext:
-    """Verified active student identity and a resource summary lookup.
+    """Verified booking account identity and a resource summary lookup.
 
     The lookup returns None for a confirmed missing resource and raises a
     retryable service error for an unavailable resource API.
@@ -86,12 +85,12 @@ class PersonalReservationsContext:
 
 
 def get_personal_reservations_context(
-    account: Annotated[CurrentAccount, Depends(require_student)],
+    account: Annotated[CurrentAccount, Depends(get_current_account)],
     token: Annotated[str, Depends(get_bearer_token)],
     client: Annotated[httpx.Client, Depends(get_backend_client)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> PersonalReservationsContext:
-    """Provide the verified student's identity and current resource summaries."""
+    """Provide the verified owner's identity and current resource summaries."""
     def get_resource(resource_id: int) -> ReservationResourceSummary | None:
         return fetch_resource_summary(resource_id, token, client, settings)
 
@@ -102,13 +101,13 @@ def get_personal_reservations_context(
 
 @dataclass(frozen=True)
 class CancellationContext:
-    """Verified active student identity required for cancellation."""
+    """Verified booking account identity required for cancellation."""
 
     user_id: int
 
 
 def get_cancellation_context(
-    account: Annotated[CurrentAccount, Depends(require_student)],
+    account: Annotated[CurrentAccount, Depends(get_current_account)],
 ) -> CancellationContext:
-    """Provide the verified student's identity for cancellation."""
+    """Provide the verified owner's identity for cancellation."""
     return CancellationContext(user_id=int(account.id))
