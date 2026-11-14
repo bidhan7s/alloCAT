@@ -69,7 +69,10 @@ def context(engine):
         from app.modules.reservations.schemas import ReservationCreateBody
 
     with engine.begin() as connection:
-        connection.execute(text("TRUNCATE check_ins, resource_allocations, reservations"))
+        connection.execute(text(
+            "TRUNCATE offers, queue_selection_attempts, queue_processing_operations, "
+            "check_ins, resource_allocations, reservations"
+        ))
 
     def book(db, user_id=7, resource_id=1, *, start=START, end=END, lookup=None):
         return service.create_reservation(
@@ -336,7 +339,8 @@ def test_cancelling_a_booking_frees_one_account_place(context):
         cancel_reservation(db, 7, int(first["id"]))
         assert context.book(db, resource_id=3)["status"] == "CONFIRMED"
         assert db.get(context.Reservation, int(first["id"])).status == "CANCELLED"
-    assert counts(context) == (3, 3)  # Cancelled history and its released allocation survive.
+    # Cancelled history, its released allocation and replacement protection survive.
+    assert counts(context) == (3, 4)
 
 
 def test_deadlock_retry_reacquires_guard_and_recounts_after_competing_commit(context):
@@ -380,29 +384,64 @@ def test_deadlock_retry_reacquires_guard_and_recounts_after_competing_commit(con
 
 
 def add_hold(context, db):
-    hold = context.Allocation(resource_id=20, start_time=START, end_time=END, offer_id=900)
+    from app.models import Offer, QueueProcessingOperation, QueueSelectionAttempt
+
+    source = context.Reservation(
+        user_id=8, resource_id=20, start_time=START, end_time=END,
+        status="CANCELLED", cancelled_at=NOW, released_at=NOW,
+    )
+    db.add(source)
+    db.flush()
+    operation = QueueProcessingOperation(
+        source_reservation_id=source.id, release_reason="CANCELLATION", resource_id=20,
+        queue_start=START, queue_end=END, protected_start=START, protected_end=END,
+        status="COMPLETED", finished_at=NOW,
+    )
+    db.add(operation)
+    db.flush()
+    attempt = QueueSelectionAttempt(
+        operation_id=uuid4(), queue_processing_id=operation.id, attempt_number=1,
+        excluded_entry_ids=[], selected_entry_id=900, selected_user_id=7,
+        status="ACKNOWLEDGED", finished_at=NOW,
+    )
+    db.add(attempt)
+    db.flush()
+    offer = Offer(
+        selection_operation_id=attempt.operation_id, waitlist_entry_id=900, user_id=7,
+        resource_id=20, queue_start=START, queue_end=END, start_time=START, end_time=END,
+        status="PENDING", created_at=NOW, acknowledged_at=NOW, ready_at=NOW,
+        expires_at=NOW + timedelta(minutes=5),
+    )
+    db.add(offer)
+    db.flush()
+    hold = context.Allocation(resource_id=20, start_time=START, end_time=END, offer_id=offer.id)
     db.add(hold)
     db.commit()
     return hold.id
 
 
 def claim_harness(context, db, hold_id, *, barrier=None):
+    from app.models import Offer
+
     # SCRUM-88 must use this guard before offer/allocation row locks and save
     # its real offer transition/replay result in this same transaction.
     try:
         if barrier is not None:
             barrier.wait(timeout=5)
         context.guard(db, 7)
+        offer_id = db.scalar(select(context.Allocation.offer_id).where(context.Allocation.id == hold_id))
+        offer = db.scalar(select(Offer).where(Offer.id == offer_id).with_for_update())
         hold = db.scalar(select(context.Allocation).where(
             context.Allocation.id == hold_id,
         ).with_for_update())
         reservation = context.Reservation(
-            user_id=7, resource_id=20, start_time=START, end_time=END, offer_id=900,
+            user_id=7, resource_id=20, start_time=START, end_time=END, offer_id=offer.id,
         )
         db.add(reservation)
         db.flush()
         hold.offer_id = None
         hold.reservation_id = reservation.id
+        offer.status, offer.claimed_at = "CLAIMED", NOW
         db.commit()
         return "claimed"
     except Exception:
@@ -440,15 +479,16 @@ def test_direct_booking_and_claim_guard_compete_for_the_same_remaining_place(con
         futures = [pool.submit(direct), pool.submit(claim)]
         results = [future.result(timeout=15) for future in futures]
     assert results.count("RESERVATION_LIMIT_REACHED") == 1
-    assert counts(context) == (2, 3 if "booked" in results else 2)
+    assert counts(context) == (3, 3 if "booked" in results else 2)
     with Session(context.engine) as db:
         hold = db.get(context.Allocation, hold_id)
         assert hold.released_at is None
         if "claimed" in results:
             assert hold.offer_id is None
-            assert db.get(context.Reservation, hold.reservation_id).offer_id == 900
+            from app.models import Offer
+            assert db.get(Offer, db.get(context.Reservation, hold.reservation_id).offer_id).status == "CLAIMED"
         else:
-            assert hold.offer_id == 900
+            assert hold.offer_id is not None
             assert hold.reservation_id is None
 
 
@@ -461,8 +501,9 @@ def test_cap_rejection_preserves_pending_hold(context):
             claim_harness(context, db, hold_id)
         assert not db.in_transaction()
         hold = db.get(context.Allocation, hold_id)
-        assert (hold.offer_id, hold.reservation_id, hold.released_at) == (900, None, None)
-    assert counts(context) == (2, 3)
+        assert hold.offer_id is not None
+        assert (hold.reservation_id, hold.released_at) == (None, None)
+    assert counts(context) == (3, 3)
 
 
 def test_guard_does_not_commit_and_failed_write_releases_capacity(context):

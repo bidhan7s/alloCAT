@@ -116,8 +116,11 @@ class LiveAccountLimitIntegrationTests(LiveServiceTestCase):
             {created_ids[0]: "CANCELLED", created_ids[1]: "CONFIRMED", created_ids[2]: "CONFIRMED"},
         )
         reservations, allocations = self.snapshot(account, resources)
-        self.assertEqual((len(reservations), len(allocations)), (3, 3))
-        self.assertEqual(sum(row["released_at"] is None for row in allocations), 2)
+        self.assertEqual((len(reservations), len(allocations)), (3, 4))
+        self.assertEqual(sum(row["released_at"] is None for row in allocations), 3)
+        processing_holds = [row for row in allocations if row["queue_operation_id"] is not None]
+        self.assertEqual(len(processing_holds), 1)
+        self.assertIsNone(processing_holds[0]["released_at"])
         cancelled_allocation = next(
             row for row in allocations if str(row["reservation_id"]) == created_ids[0]
         )
