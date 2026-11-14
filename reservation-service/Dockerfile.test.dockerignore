@@ -4,7 +4,6 @@
 .aws
 docs
 frontend
-waitlist
 **/.env
 **/.env.*
 **/.venv
