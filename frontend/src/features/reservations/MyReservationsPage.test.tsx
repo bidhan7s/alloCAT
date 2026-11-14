@@ -21,6 +21,7 @@ const reservation: PersonalReservation = {
 function mount(
   request: (path: string, options?: RequestInit) => Promise<unknown>,
   access: "page" | "student" | "administrator" | "anonymous" = "page",
+  initialPath = "/my-reservations",
 ) {
   const auth: AuthState = {
     user: access === "anonymous" ? null : {
@@ -31,7 +32,7 @@ function mount(
     request: async <T,>(path: string, options?: RequestInit) => await request(path, options) as T,
     signIn: vi.fn(), retryUser: vi.fn(), signOut: vi.fn(),
   };
-  return render(<MemoryRouter initialEntries={["/my-reservations"]}><AuthContext.Provider value={auth}>
+  return render(<MemoryRouter initialEntries={[initialPath]}><AuthContext.Provider value={auth}>
     {access === "page" ? <MyReservationsPage /> : <App />}
   </AuthContext.Provider></MemoryRouter>);
 }
@@ -54,19 +55,20 @@ afterEach(() => {
   Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
 });
 
-it("opens the page and navigation link for a student", async () => {
+it.each(["student", "administrator"] as const)("opens the shared page and navigation link for %s", async role => {
   const request = vi.fn<ApiRequest>().mockResolvedValueOnce({ items: [] });
-  mount(request, "student");
+  mount(request, role);
   await screen.findByText("No reservations yet.");
   expect(screen.getByRole("link", { name: "My Reservations" }).getAttribute("aria-current")).toBe("page");
   expect(request).toHaveBeenCalledWith("/v1/reservations", expect.objectContaining({ signal: expect.any(AbortSignal) }));
 });
 
-it("rejects an administrator's direct URL without requesting reservations", () => {
+it("keeps administrator access to My Waitlists blocked", () => {
   const request = vi.fn<ApiRequest>();
-  mount(request, "administrator");
+  mount(request, "administrator", "/my-waitlists");
   expect(screen.getByRole("heading", { name: "No access" })).toBeTruthy();
-  expect(screen.queryByRole("link", { name: "My Reservations" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "My Waitlists" })).toBeNull();
+  expect(screen.getByRole("link", { name: "My Reservations" })).toBeTruthy();
   expect(request).not.toHaveBeenCalled();
 });
 
@@ -115,14 +117,14 @@ it("shows a no-show reservation without a cancel button", async () => {
   expect(within(card!).queryByRole("button", { name: /Cancel reservation/ })).toBeNull();
 });
 
-it("cancels once, disables duplicate clicks, and updates only the cancelled card", async () => {
+it.each(["student", "administrator"] as const)("uses the shared cancellation controls for %s without duplicate requests", async role => {
   const user = userEvent.setup();
   let resolve!: (value: { id: string; status: string; cancelledAt: string; releasedAt: string }) => void;
   const request = vi.fn<ApiRequest>()
     .mockResolvedValueOnce({ items: [reservation, { ...reservation, id: "18", status: "ACTIVE" }] })
     .mockImplementationOnce(() => new Promise(done => { resolve = done; }))
     .mockResolvedValueOnce({ items: [{ ...reservation, status: "CANCELLED", resource: { ...reservation.resource!, location: "Updated library" } }, { ...reservation, id: "18", status: "ACTIVE" }] });
-  mount(request);
+  mount(request, role);
   const button = await screen.findByRole("button", { name: "Cancel reservation for Study room" });
   const feedback = within(button.closest("article")!).getByRole("status");
   expect(feedback.textContent).toBe("");
