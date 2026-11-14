@@ -8,9 +8,10 @@ and its linked SCRUM-98 authentication/client contract. No transaction or
 foreign key crosses service databases.
 
 This contract fixes offer states, claimability, recovery ownership and the
-notification readiness boundary. The shared cap function, arguments, locking
-and transaction interface remain unresolved until agreed with SCRUM-99.
-No production fallback may treat a missing or failed cap check as eligibility.
+notification readiness boundary. Account-limit policy and reservation-write
+locking follow [SCRUM-99](scrum-99-account-reservation-limit.md). Offer-time
+eligibility uses the count-only snapshot below; no missing or failed check
+may be treated as eligibility.
 
 ## Queue-processing storage
 
@@ -122,13 +123,23 @@ changes. Subsequent claim time is checked again under SCRUM-88.
 
 ## Cap integration boundary
 
-The processing service requires an explicitly supplied cap checker with no
-eligible default. Production offer processing must refuse startup without the
-real implementation; runtime failures create no offer and leave useful work
-retryable. Isolated tests may supply controlled outcomes. The checker's signature,
-result/error types and locking/transaction contract must be agreed with SCRUM-99
-before dependent production code. Pending offers do not count as confirmed
-reservations; SCRUM-88 must enforce the cap again atomically when claiming.
+Offer processing receives an explicit `cap_checker(db, user_id, now) -> bool`,
+with no eligible default. Production wires
+`app.modules.reservations.offer_eligibility.has_offer_capacity`. It reads the
+Reservation database using SCRUM-99's `COUNTED_RESERVATION_STATUSES` and
+`MAXIMUM_ACCOUNT_RESERVATIONS`: count `CONFIRMED`/`ACTIVE` rows for the selected
+account with `end_time > now`, across all resources and dates. A count below
+two is eligible; two or more records a `CAP_REACHED` skip. Query failures
+roll back the local step and leave the same selection retryable.
+
+This read takes no account advisory lock, reserves no account place, and is
+only an eligibility snapshot. Pending offers do not count. Production refuses
+to run processing without an explicit checker; isolated tests may supply
+controlled outcomes. SCRUM-99's `enforce_account_reservation_limit(db, user_id)`
+remains exclusively the transactional guard for direct bookings and SCRUM-88
+claims. Claims take that guard before offer/allocation locks and create the
+reservation and transfer its allocation in that same transaction. Offer
+creation does not promise that the recipient can still claim later.
 
 ## Offer states
 
@@ -289,6 +300,6 @@ server clock for time boundaries.
     from outages. Verify cleanup at exactly 15 minutes, just below 15 minutes,
     and at interval end, including stale HTTP responses after closure.
 
-Cap integration checks remain incomplete until the SCRUM-99 interface is agreed
-and its actual implementation is wired; controlled test outcomes are not proof
-of production cap enforcement.
+Offer eligibility tests exercise the real count-only reader and its status/time
+boundaries. Transactional cap enforcement belongs to SCRUM-99 and the SCRUM-88
+claim integration; controlled checker outcomes do not verify that enforcement.
