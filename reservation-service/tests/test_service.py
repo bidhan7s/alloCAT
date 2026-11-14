@@ -124,6 +124,10 @@ class BookingServiceTests(unittest.TestCase):
             patch.object(service, "datetime")
         )
         clock.now.return_value = NOW
+        from app.modules.reservations import account_limit
+
+        limit_clock = self.enterContext(patch.object(account_limit, "datetime"))
+        limit_clock.now.return_value = NOW
 
     def _book(self, *, start=START, end=END, resource_id=1, user_id=7):
         from app.modules.reservations.schemas import (
@@ -769,7 +773,9 @@ class BookingServiceTests(unittest.TestCase):
         def handler(request):
             requests.append(request)
             if request.url.path == "/api/v1/users/me":
-                return httpx.Response(200, json={"id": "17", "role": role})
+                # Each role books twice; the cap is account-wide across kinds.
+                account_id = "17" if role == "student" else "18"
+                return httpx.Response(200, json={"id": account_id, "role": role})
             self.assertEqual(request.url.path, "/api/v1/resources/1")
             return httpx.Response(
                 200, json={"id": "1", "status": "ACTIVE", "kind": kind},
@@ -797,6 +803,7 @@ class BookingServiceTests(unittest.TestCase):
         ]
         for index, (role, kind) in enumerate(cases):
             with self.subTest(role=role, kind=kind):
+                account_id = 17 if role == "student" else 18
                 requests.clear()
                 start = START + timedelta(hours=index)
                 end = start + timedelta(hours=1)
@@ -811,7 +818,7 @@ class BookingServiceTests(unittest.TestCase):
                 )
 
                 self.assertEqual(response.status_code, 201, response.text)
-                self.assertEqual(response.json()["userId"], "17")
+                self.assertEqual(response.json()["userId"], str(account_id))
                 self.assertEqual(
                     [request.url.path for request in requests],
                     ["/api/v1/users/me", "/api/v1/resources/1"],
@@ -820,7 +827,7 @@ class BookingServiceTests(unittest.TestCase):
                     reservation = session.get(
                         self.service.Reservation, int(response.json()["id"]),
                     )
-                    self.assertEqual(reservation.user_id, 17)
+                    self.assertEqual(reservation.user_id, account_id)
                     self.assertEqual(reservation.allocation.resource_id, 1)
                     self.assertEqual(reservation.allocation.start_time, start)
                     self.assertEqual(reservation.allocation.end_time, end)
@@ -829,6 +836,16 @@ class BookingServiceTests(unittest.TestCase):
                     )
                     self.assertEqual(reservation.checkin_deadline, expected_deadline)
 
+        self.assertEqual(self._counts(), (4, 4))
+
+        for role in ("student", "administrator"):
+            response = client.post(
+                "/api/v1/reservations", headers={"Authorization": "Bearer existing-token"},
+                json={"resourceId": 1, "startTime": (END + timedelta(days=1)).isoformat(),
+                      "endTime": (END + timedelta(days=1, hours=1)).isoformat()},
+            )
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual(response.json()["detail"]["code"], "RESERVATION_LIMIT_REACHED")
         self.assertEqual(self._counts(), (4, 4))
 
     def test_personal_list_excludes_other_users(self):
@@ -2313,6 +2330,7 @@ class BookingServiceTests(unittest.TestCase):
     def test_run_no_show_pass_continues_after_candidate_failure(self):
         bookings = [
             self._book(
+                user_id=7 + offset,
                 start=START + timedelta(hours=offset),
                 end=START + timedelta(hours=offset + 1),
             )

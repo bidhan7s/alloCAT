@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.models import CheckIn, Reservation, ResourceAllocation
+from app.modules.reservations.account_limit import enforce_account_reservation_limit
 from app.modules.reservations.errors import reservation_error
 from app.modules.reservations.qr import parse_room_qr_payload
 from app.modules.reservations.schemas import (
@@ -329,21 +330,23 @@ def create_reservation(
         )
 
     for attempt in range(2):
-        blocking = _blocking_booking(db, data.resource_id, start, end)
-        if blocking is not None:
-            raise _conflict_error(blocking)
-
-        reservation = Reservation(
-            user_id=user_id, resource_id=data.resource_id, start_time=start, end_time=end,
-            checkin_deadline=(
-                start + timedelta(minutes=CHECKIN_GRACE_MINUTES) if resource.kind == "ROOM" else None
-            ),
-        )
-        reservation.allocation = ResourceAllocation(
-            resource_id=data.resource_id, start_time=start, end_time=end
-        )
-        db.add(reservation)
         try:
+            blocking = _blocking_booking(db, data.resource_id, start, end)
+            if blocking is not None:
+                raise _conflict_error(blocking)
+
+            enforce_account_reservation_limit(db, user_id)
+            reservation = Reservation(
+                user_id=user_id, resource_id=data.resource_id, start_time=start, end_time=end,
+                checkin_deadline=(
+                    start + timedelta(minutes=CHECKIN_GRACE_MINUTES)
+                    if resource.kind == "ROOM" else None
+                ),
+            )
+            reservation.allocation = ResourceAllocation(
+                resource_id=data.resource_id, start_time=start, end_time=end
+            )
+            db.add(reservation)
             db.commit()
         except IntegrityError as exc:
             db.rollback()
@@ -359,6 +362,9 @@ def create_reservation(
             # and a fresh overlap check; unrelated database failures still escape.
             if attempt == 0 and getattr(exc.orig, "sqlstate", None) == "40P01":
                 continue
+            raise
+        except Exception:
+            db.rollback()
             raise
         break
     db.refresh(reservation)
