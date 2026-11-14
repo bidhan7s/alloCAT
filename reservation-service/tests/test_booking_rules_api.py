@@ -28,6 +28,7 @@ def test_booking_rules_requires_auth_and_exposes_current_limits():
                 assert response.status_code == 200
                 assert response.json() == {
                     "minimumDurationMinutes": 15, "maximumDurationMinutes": 90, "advanceDays": 3,
+                    "maximumAccountReservations": 2,
                 }
                 assert response.headers["Cache-Control"] == "no-store"
     finally:

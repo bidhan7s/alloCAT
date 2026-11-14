@@ -19,6 +19,11 @@ class BookingRulesResponse(BaseModel):
     minimum_duration_minutes: int
     maximum_duration_minutes: int
     advance_days: int
+    maximum_account_reservations: int = Field(description=(
+        "Maximum ongoing/upcoming reservations per account across all resources, "
+        "for students and administrators. Count CONFIRMED/ACTIVE records with "
+        "endTime strictly after current server time, including different booking dates."
+    ))
 
 
 def _iso_string(value: object) -> object:
