@@ -133,7 +133,12 @@ def main():
             }
             run(["-m", "unittest", "-v", "test_backend_integration.LiveBackendIntegrationTests."
                  "test_real_login_booking_history_and_storage_boundaries",
-                 "test_account_limit_integration.LiveAccountLimitIntegrationTests"],
+                 "test_account_limit_integration.LiveAccountLimitIntegrationTests",
+                 "test_backend_integration.LiveBackendIntegrationTests."
+                 "test_current_status_and_role_override_an_existing_valid_token",
+                 "test_backend_integration.LiveBackendIntegrationTests."
+                 "test_missing_and_invalid_tokens_and_history_permissions",
+                 "test_personal_reservations_integration"],
                 SERVICE / "integration", smoke_env)
             print("PASS: Reservation suite, authenticated smoke, and account-limit HTTP checks",
                   flush=True)

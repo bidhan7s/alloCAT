@@ -625,7 +625,7 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
                 connection.execute(text(
                     "UPDATE users SET status = 'ACTIVE', role = 'administrator' WHERE id = :id"
                 ), {"id": account_id})
-            self.assertEqual(self.history("other").status_code, 403)
+            self.assertEqual(self.history("other").status_code, 200)
             promoted = self.book(self.booking_body(resource), "other")
             self.assertEqual(promoted.status_code, 201, promoted.text)
         finally:
@@ -645,7 +645,7 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
                 for response in (get, post):
                     self.assertEqual(response.status_code, 401, response.text)
                     self.assertEqual(response.headers["WWW-Authenticate"], "Bearer")
-        self.assertEqual(self.history("admin").status_code, 403)
+        self.assertEqual(self.history("admin").status_code, 200)
 
     def test_unreachable_backend_returns_retryable_errors_without_writing(self):
         resource = self.create_resource()

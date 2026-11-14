@@ -8,6 +8,107 @@ import test_backend_integration as backend_integration
 
 
 class LivePersonalReservationsTests(backend_integration.LiveServiceTestCase):
+    def records(self, reservation_id):
+        with self.reservation_db.connect() as connection:
+            reservation = connection.execute(text(
+                "SELECT * FROM reservations WHERE id = :id"
+            ), {"id": int(reservation_id)}).mappings().one()
+            allocation = connection.execute(text(
+                "SELECT * FROM resource_allocations WHERE reservation_id = :id"
+            ), {"id": int(reservation_id)}).mappings().one()
+            return dict(reservation), dict(allocation)
+
+    def cancel(self, reservation_id, account="admin", **kwargs):
+        return self.reservation.post(
+            f"/api/v1/reservations/{reservation_id}/cancel",
+            headers=self.accounts[account]["headers"], **kwargs,
+        )
+
+    def test_administrator_books_views_and_cancels_only_own_room_and_equipment(self):
+        for kind in ("ROOM", "EQUIPMENT"):
+            with self.subTest(kind=kind):
+                resource = self.create_resource(kind, name=f"SCRUM-94 {kind}")
+                body = self.booking_body(resource)
+                admin = self.book(body, "admin")
+                student = self.book(self.booking_body(resource, offset=2))
+                self.assertEqual(admin.status_code, 201, admin.text)
+                self.assertEqual(student.status_code, 201, student.text)
+                admin_id, student_id = admin.json()["id"], student.json()["id"]
+                self.assertEqual(admin.json()["userId"], self.accounts["admin"]["id"])
+                before_admin, before_student = self.records(admin_id), self.records(student_id)
+
+                # Even an administrator cannot choose a different history owner.
+                history = self.reservation.get(
+                    "/api/v1/reservations",
+                    headers=self.accounts["admin"]["headers"],
+                    params={"userId": self.accounts["student"]["id"]},
+                )
+                self.assertEqual(history.status_code, 200, history.text)
+                items = {item["id"]: item for item in history.json()["items"]}
+                self.assertIn(admin_id, items)
+                self.assertNotIn(student_id, items)
+                self.assertEqual(items[admin_id]["status"], "CONFIRMED")
+                student_history = self.history()
+                self.assertEqual(student_history.status_code, 200, student_history.text)
+                self.assertNotIn(admin_id, {item["id"] for item in student_history.json()["items"]})
+
+                for reservation_id, account in ((student_id, "admin"), (admin_id, "student")):
+                    denied = self.cancel(reservation_id, account)
+                    self.assertEqual(denied.status_code, 404, denied.text)
+                    self.assertEqual(denied.json()["detail"]["code"], "RESERVATION_NOT_FOUND")
+                    self.assertEqual(self.records(admin_id), before_admin)
+                    self.assertEqual(self.records(student_id), before_student)
+
+                cancelled = self.cancel(admin_id)
+                self.assertEqual(cancelled.status_code, 200, cancelled.text)
+                saved, allocation = self.records(admin_id)
+                self.assertEqual(saved["status"], "CANCELLED")
+                self.assertEqual(saved["cancelled_at"], datetime.fromisoformat(cancelled.json()["cancelledAt"]))
+                self.assertEqual(saved["released_at"], saved["cancelled_at"])
+                self.assertEqual(allocation["released_at"], saved["cancelled_at"])
+                self.assertEqual(self.records(student_id), before_student)
+
+                repeated = self.cancel(admin_id)
+                self.assertEqual(repeated.status_code, 409, repeated.text)
+                self.assertEqual(repeated.json()["detail"]["code"], "RESERVATION_NOT_CANCELLABLE")
+                self.assertEqual(self.records(admin_id), (saved, allocation))
+                refreshed = self.history("admin")
+                self.assertEqual(refreshed.status_code, 200, refreshed.text)
+                items = {item["id"]: item for item in refreshed.json()["items"]}
+                self.assertEqual(items[admin_id]["status"], "CANCELLED")
+                self.assertNotIn(student_id, items)
+                # Rebooking proves that cancellation released the allocation.
+                replacement = self.book(body, "other")
+                self.assertEqual(replacement.status_code, 201, replacement.text)
+                self.assertEqual(self.records(admin_id), (saved, allocation))
+
+    def test_administrator_cannot_cancel_started_booking_with_forged_client_time(self):
+        resource = self.create_resource("EQUIPMENT", name="SCRUM-94 started booking")
+        booking = self.book(self.booking_body(resource), "admin")
+        self.assertEqual(booking.status_code, 201, booking.text)
+        reservation_id = booking.json()["id"]
+        # Move only this test fixture. Recreate its allocation to preserve the
+        # immediate composite foreign key while changing the reserved interval.
+        with self.reservation_db.begin() as connection:
+            connection.execute(text(
+                "DELETE FROM resource_allocations WHERE reservation_id = :id"
+            ), {"id": int(reservation_id)})
+            connection.execute(text(
+                "UPDATE reservations SET start_time = now() - interval '1 minute', "
+                "end_time = now() + interval '59 minutes' WHERE id = :id"
+            ), {"id": int(reservation_id)})
+            connection.execute(text(
+                "INSERT INTO resource_allocations (reservation_id, resource_id, start_time, end_time) "
+                "SELECT id, resource_id, start_time, end_time FROM reservations WHERE id = :id"
+            ), {"id": int(reservation_id)})
+        before = self.records(reservation_id)
+
+        response = self.cancel(reservation_id, json={"cancelledAt": "1900-01-01T00:00:00Z"})
+
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(response.json()["detail"]["code"], "RESERVATION_ALREADY_STARTED")
+        self.assertEqual(self.records(reservation_id), before)
+
     def test_another_student_rebooks_cancelled_slot_without_changing_history(self):
         resource = self.create_resource(name="SCRUM-64 cancellation and rebooking")
         body = self.booking_body(resource)
