@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     backend_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
     reservation_max_duration_minutes: int = Field(default=120, ge=15)
     reservation_advance_days: int = Field(default=7, ge=1)
+    reservation_offer_ttl_minutes: int = Field(default=5, ge=1, le=60)
     backend_internal_token: SecretStr | None = None
     waitlist_internal_token: SecretStr | None = None
     waitlist_api_url: AnyHttpUrl = AnyHttpUrl("http://localhost:8001")
