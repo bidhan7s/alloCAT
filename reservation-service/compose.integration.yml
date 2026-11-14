@@ -128,8 +128,8 @@ services:
 
   live-tests:
     build:
-      context: .
-      dockerfile: Dockerfile.test
+      context: ..
+      dockerfile: reservation-service/Dockerfile.test
     environment:
       LIVE_BACKEND_API_URL: http://backend:8000
       LIVE_RESERVATION_API_URL: http://reservation:8000

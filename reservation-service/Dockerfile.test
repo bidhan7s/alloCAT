@@ -2,15 +2,21 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-COPY requirements.lock requirements-test.txt ./
-RUN pip install --no-cache-dir -r requirements-test.txt
+COPY backend/requirements.lock ./backend/requirements.lock
+COPY reservation-service/requirements.lock reservation-service/requirements-test.txt ./reservation-service/
+RUN pip install --no-cache-dir -r backend/requirements.lock -r reservation-service/requirements-test.txt
 
-COPY app ./app
+COPY backend/app ./backend/app
 COPY alembic ./alembic
-COPY alembic.ini .
-COPY tests ./tests
-COPY integration ./integration
+COPY alembic.ini ./alembic.ini
+COPY reservation-service/app ./reservation-service/app
+COPY reservation-service/alembic ./reservation-service/alembic
+COPY reservation-service/alembic.ini ./reservation-service/alembic.ini
+COPY reservation-service/tests ./reservation-service/tests
+COPY reservation-service/integration ./reservation-service/integration
 
 ENV PYTHONDONTWRITEBYTECODE=1
 
-CMD ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]
+WORKDIR /app/reservation-service
+
+CMD ["python", "-m", "pytest", "tests", "-q"]
