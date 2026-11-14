@@ -46,22 +46,59 @@ class LiveServiceTestCase(unittest.TestCase):
         cls.addClassCleanup(cls.backend_db.dispose)
         cls.addClassCleanup(cls.reservation_db.dispose)
 
-        cls.accounts = {}
-        for name, email in (
-            ("student", "demo.student01@example.com"),
-            ("other", "demo.student02@example.com"),
-            ("admin", "demo.administrator01@example.com"),
-        ):
-            login = cls.backend.post("/api/v1/auth/login", json={
-                "email": email, "password": "Allocat demo password 2026!",
-            })
-            if login.status_code != 200:
-                raise AssertionError(f"Fixture login failed: HTTP {login.status_code}")
-            headers = {"Authorization": f"Bearer {login.json()['accessToken']}"}
-            identity = cls.backend.get("/api/v1/users/me", headers=headers)
-            if identity.status_code != 200:
-                raise AssertionError(f"Fixture identity failed: HTTP {identity.status_code}")
-            cls.accounts[name] = {"headers": headers, "id": identity.json()["id"]}
+    def setUp(self):
+        self._create_fixture_accounts()
+
+    def _create_fixture_accounts(self):
+        # Keep prior bookings and their durable queue references intact. Each
+        # scenario gets fresh capacity; the disposable databases own cleanup.
+        self.accounts = {
+            name: self.new_account("administrator" if name == "admin" else "student")
+            for name in ("student", "other", "admin")
+        }
+
+    def new_account(self, role="student"):
+        email = f"live-booking-{uuid4().hex}@example.com"
+        password = "Isolated live booking password!"
+        registered = self.backend.post("/api/v1/auth/register", json={
+            "name": "Live booking test", "email": email, "password": password,
+        })
+        self.assertEqual(registered.status_code, 201, registered.text)
+        account_id = registered.json()["id"]
+        self.assertEqual(registered.json()["role"], "student")
+        if role == "administrator":
+            # Provision only this fictional account in the guarded test DB.
+            with self.backend_db.begin() as connection:
+                connection.execute(text("UPDATE users SET role = 'administrator' WHERE id = :id"),
+                                   {"id": int(account_id)})
+        login = self.backend.post("/api/v1/auth/login", json={"email": email, "password": password})
+        self.assertEqual(login.status_code, 200, login.text)
+        headers = {"Authorization": f"Bearer {login.json()['accessToken']}"}
+        identity = self.backend.get("/api/v1/users/me", headers=headers)
+        self.assertEqual(identity.status_code, 200, identity.text)
+        self.assertEqual(identity.json()["id"], account_id)
+        self.assertEqual(identity.json()["role"], role)
+        return {"id": account_id, "headers": headers, "email": email, "password": password}
+
+    def wait_for_queue_release(self, reservation_id):
+        # Cancellation/no-show first protects the slot for Waitlist processing.
+        # Our unique resource has no queue entries: only QUEUE_EXHAUSTED proves
+        # that the worker contacted Waitlist and released its protected hold.
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            with self.reservation_db.connect() as connection:
+                operation = connection.execute(text(
+                    "SELECT q.status, q.close_reason, a.released_at "
+                    "FROM queue_processing_operations q "
+                    "JOIN resource_allocations a ON a.queue_operation_id = q.id "
+                    "WHERE q.source_reservation_id = :id"
+                ), {"id": int(reservation_id)}).mappings().one_or_none()
+            if operation is not None and operation["status"] == "CLOSED":
+                self.assertEqual(operation["close_reason"], "QUEUE_EXHAUSTED", dict(operation))
+                self.assertIsNotNone(operation["released_at"])
+                return
+            time.sleep(0.1)
+        self.fail(f"Queue processing did not release reservation {reservation_id}: {operation}")
 
     def create_resource(self, kind="ROOM", **changes):
         body = {
@@ -492,12 +529,13 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
             )).scalars())
             self.assertEqual(tables, {
                 "reservations", "resource_allocations", "check_ins", "alembic_version",
+                "queue_processing_operations", "queue_selection_attempts", "offers",
             })
         with self.backend_db.connect() as connection:
             self.assertEqual(connection.scalar(text("SELECT count(*) FROM reservations")), 0)
 
     def test_worker_releases_overdue_room_booking(self):
-        room = self.create_resource()
+        room = self.create_resource(category=f"scrum79-worker-{uuid4().hex[:12]}")
         body = self.booking_body(room)
         start = datetime.fromisoformat(body["startTime"]).replace(
             minute=datetime.fromisoformat(body["startTime"]).minute // 15 * 15,
@@ -566,6 +604,7 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
         self.assertIsNotNone(row.no_show_at)
         self.assertEqual(row.released_at, row.no_show_at)
         self.assertEqual(row.allocation_released_at, row.released_at)
+        self.wait_for_queue_release(reservation_id)
         self.assertTrue(catalog_availability())
 
         rebooking = self.book(body, "other")
@@ -625,7 +664,7 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
                 connection.execute(text(
                     "UPDATE users SET status = 'ACTIVE', role = 'administrator' WHERE id = :id"
                 ), {"id": account_id})
-            self.assertEqual(self.history("other").status_code, 403)
+            self.assertEqual(self.history("other").status_code, 200)
             promoted = self.book(self.booking_body(resource), "other")
             self.assertEqual(promoted.status_code, 201, promoted.text)
         finally:
@@ -645,7 +684,7 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
                 for response in (get, post):
                     self.assertEqual(response.status_code, 401, response.text)
                     self.assertEqual(response.headers["WWW-Authenticate"], "Bearer")
-        self.assertEqual(self.history("admin").status_code, 403)
+        self.assertEqual(self.history("admin").status_code, 200)
 
     def test_unreachable_backend_returns_retryable_errors_without_writing(self):
         resource = self.create_resource()

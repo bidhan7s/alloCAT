@@ -28,6 +28,7 @@ class LiveFrontendRoutingTests(backend_integration.LiveServiceTestCase):
         # The service suite separately forces the database-constraint race.
         for kind in ("ROOM", "EQUIPMENT"):
             with self.subTest(kind=kind):
+                self._create_fixture_accounts()
                 resource = self.create_resource(kind)
                 body = self.booking_body(resource)
                 barrier = Barrier(2)
@@ -92,8 +93,8 @@ class LiveFrontendRoutingTests(backend_integration.LiveServiceTestCase):
 
     def test_login_booking_history_catalog_and_cancellation_through_proxy(self):
         login = self.frontend.post("/api/v1/auth/login", json={
-            "email": "demo.student01@example.com",
-            "password": "Allocat demo password 2026!",
+            "email": self.accounts["student"]["email"],
+            "password": self.accounts["student"]["password"],
         })
         self.assertEqual(login.status_code, 200, login.text)
         headers = {"Authorization": f"Bearer {login.json()['accessToken']}"}
@@ -147,4 +148,5 @@ class LiveFrontendRoutingTests(backend_integration.LiveServiceTestCase):
         )
         self.assertEqual(cancelled.status_code, 200, cancelled.text)
         self.assertEqual(cancelled.json()["status"], "CANCELLED")
+        self.wait_for_queue_release(reservation_id)
         assert_catalog_availability(True)

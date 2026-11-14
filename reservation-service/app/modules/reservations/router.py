@@ -119,7 +119,7 @@ def personal_reservations(
     ],
     db: Annotated[Session, Depends(get_db)],
 ) -> PersonalReservationsResponse:
-    """Return reservation history for the verified current student."""
+    """Return reservation history for the verified current booking account."""
     return get_personal_reservations(
         db,
         context.user_id,
@@ -137,7 +137,7 @@ def cancel(
     context: Annotated[CancellationContext, Depends(get_cancellation_context)],
     db: Annotated[Session, Depends(get_db)],
 ) -> dict[str, str]:
-    """Cancel a future confirmed reservation owned by the verified student."""
+    """Cancel a future confirmed reservation owned by the verified booking account."""
     return cancel_reservation(db, context.user_id, reservation_id)
 
 

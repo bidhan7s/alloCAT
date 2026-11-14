@@ -27,8 +27,10 @@ export default function App() {
           <Route path="/reserve" element={<ReservationPage />} />
           <Route path="/check-in" element={<CheckInPage />} />
         </Route>
-        <Route element={<RequireAccess roles={["student"]} />}>
+        <Route element={<RequireAccess roles={["student", "administrator"]} />}>
           <Route path="/my-reservations" element={<MyReservationsPage />} />
+        </Route>
+        <Route element={<RequireAccess roles={["student"]} />}>
           <Route path="/my-waitlists" element={<MyWaitlistsPage />} />
         </Route>
         <Route path="/forbidden" element={<section className="welcome-card mx-auto max-w-2xl" aria-labelledby="access-title">

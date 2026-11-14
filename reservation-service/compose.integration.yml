@@ -33,6 +33,7 @@ services:
       DATABASE_URL: postgresql+psycopg://checkpoint:checkpoint_only@backend-db:5432/backend_integration
       # Shared only by the two isolated test backend instances, never by Reservation.
       JWT_SECRET: &integration_jwt integration-test-only-shared-backend-jwt-secret
+      BACKEND_INTERNAL_TOKEN: &backend_token backend-test-only-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       CATALOG_AVAILABILITY_SOURCE: reservation_service
       RESERVATION_API_URL: http://reservation:8000
       RESERVATION_TIMEOUT_SECONDS: 2
@@ -60,6 +61,7 @@ services:
       APP_ENV: test
       DATABASE_URL: postgresql+psycopg://checkpoint:checkpoint_only@backend-db:5432/backend_integration
       JWT_SECRET: *integration_jwt
+      BACKEND_INTERNAL_TOKEN: *backend_token
       CATALOG_AVAILABILITY_SOURCE: reservation_service
       RESERVATION_API_URL: http://127.0.0.1:9
       RESERVATION_TIMEOUT_SECONDS: 0.2
@@ -78,6 +80,9 @@ services:
       DATABASE_URL: postgresql+psycopg://checkpoint:checkpoint_only@reservation-db:5432/reservations_integration
       BACKEND_API_URL: http://backend:8000
       BACKEND_TIMEOUT_SECONDS: 2
+      BACKEND_INTERNAL_TOKEN: *backend_token
+      WAITLIST_INTERNAL_TOKEN: &waitlist_token waitlist-test-only-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      WAITLIST_API_URL: http://waitlist:8001
     command: ["sh", "-c", "python -m alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
     depends_on:
       reservation-db: {condition: service_healthy}
@@ -92,9 +97,32 @@ services:
     build: .
     environment:
       DATABASE_URL: postgresql+psycopg://checkpoint:checkpoint_only@reservation-db:5432/reservations_integration
+      BACKEND_API_URL: http://backend:8000
+      BACKEND_INTERNAL_TOKEN: *backend_token
+      WAITLIST_INTERNAL_TOKEN: *waitlist_token
+      WAITLIST_API_URL: http://waitlist:8001
     command: ["python", "-m", "app.worker"]
     depends_on:
       reservation: {condition: service_healthy}
+      waitlist: {condition: service_healthy}
+
+  waitlist:
+    build: ../waitlist
+    environment:
+      WAITLIST_APP_ENV: test
+      WAITLIST_DATABASE_URL: postgresql+psycopg://checkpoint:checkpoint_only@backend-db:5432/backend_integration
+      WAITLIST_BACKEND_API_URL: http://backend:8000
+      WAITLIST_RESERVATION_API_URL: http://reservation:8000
+      WAITLIST_INTERNAL_TOKEN: *waitlist_token
+    command: ["sh", "-c", "python -m alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8001"]
+    depends_on:
+      backend: {condition: service_healthy}
+      reservation: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health/ready', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
 
   reservation-unavailable:
     build: .
@@ -102,6 +130,8 @@ services:
       DATABASE_URL: postgresql+psycopg://checkpoint:checkpoint_only@reservation-db:5432/reservations_integration
       BACKEND_API_URL: http://127.0.0.1:9
       BACKEND_TIMEOUT_SECONDS: 0.2
+      BACKEND_INTERNAL_TOKEN: *backend_token
+      WAITLIST_INTERNAL_TOKEN: *waitlist_token
     depends_on:
       reservation: {condition: service_healthy}
     healthcheck:

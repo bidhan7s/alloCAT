@@ -305,10 +305,14 @@ class CancellationApiTests(unittest.TestCase):
         self.assertEqual(len(self.requests), 1)
 
     def test_client_supplied_identity_and_time_cannot_override_server_values(self):
-        response = self.post(json={"userId": 999, "cancelledAt": "1900-01-01T00:00:00Z"})
-        self.assertEqual(response.status_code, 200)
-        self.cancel.assert_called_once_with(self.db, 17, 42)
-        self.assertEqual(response.json()["cancelledAt"], "2030-01-05T14:00:00Z")
+        for role in ("student", "administrator"):
+            with self.subTest(role=role):
+                self.account_response = httpx.Response(200, json={"id": "17", "role": role})
+                self.cancel.reset_mock()
+                response = self.post(json={"userId": 999, "cancelledAt": "1900-01-01T00:00:00Z"})
+                self.assertEqual(response.status_code, 200)
+                self.cancel.assert_called_once_with(self.db, 17, 42)
+                self.assertEqual(response.json()["cancelledAt"], "2030-01-05T14:00:00Z")
 
     def test_missing_or_malformed_credentials_never_reach_service(self):
         for headers in ({}, {"Authorization": "Basic abc"}, {"Authorization": "Bearer"}):
@@ -328,13 +332,24 @@ class CancellationApiTests(unittest.TestCase):
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.cancel.assert_not_called()
 
-    def test_administrator_is_rejected_and_role_is_checked_each_request(self):
+    def test_both_roles_cancel_using_the_current_verified_account(self):
+        self.assertEqual(self.post().status_code, 200)
+        self.cancel.assert_called_once_with(self.db, 17, 42)
+        self.cancel.reset_mock()
+        self.account_response = httpx.Response(200, json={"id": "29", "role": "administrator"})
+        response = self.post()
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["status"], "CANCELLED")
+        self.cancel.assert_called_once_with(self.db, 29, 42)
+        self.assertEqual(len(self.requests), 2)
+
+    def test_inactive_administrator_cannot_cancel_after_successful_request(self):
+        self.account_response = httpx.Response(200, json={"id": "17", "role": "administrator"})
         self.assertEqual(self.post().status_code, 200)
         self.cancel.reset_mock()
-        self.account_response = httpx.Response(200, json={"id": "17", "role": "administrator"})
-        response = self.post()
-        self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.json()["detail"]["code"], "STUDENT_ROLE_REQUIRED")
+        self.account_response = httpx.Response(401)
+
+        self.assertEqual(self.post().status_code, 401)
         self.cancel.assert_not_called()
         self.assertEqual(len(self.requests), 2)
 
@@ -374,16 +389,20 @@ class CancellationApiTests(unittest.TestCase):
     def test_service_errors_keep_status_and_structured_details(self):
         from app.modules.reservations.errors import reservation_error
 
-        for status, code in ((404, "RESERVATION_NOT_FOUND"),
-                             (409, "RESERVATION_NOT_CANCELLABLE"),
-                             (409, "RESERVATION_ALREADY_STARTED")):
-            with self.subTest(code=code):
-                self.cancel.side_effect = reservation_error(status, code, "Cancellation rejected.")
-                response = self.post()
-                self.assertEqual(response.status_code, status)
-                self.assertEqual(response.json(), {"detail": {
-                    "code": code, "message": "Cancellation rejected.", "fieldErrors": [],
-                }})
+        for role in ("student", "administrator"):
+            self.account_response = httpx.Response(200, json={"id": "17", "role": role})
+            for status, code in ((404, "RESERVATION_NOT_FOUND"),
+                                 (409, "RESERVATION_NOT_CANCELLABLE"),
+                                 (409, "RESERVATION_ALREADY_STARTED")):
+                with self.subTest(role=role, code=code):
+                    self.cancel.reset_mock()
+                    self.cancel.side_effect = reservation_error(status, code, "Cancellation rejected.")
+                    response = self.post()
+                    self.assertEqual(response.status_code, status)
+                    self.assertEqual(response.json(), {"detail": {
+                        "code": code, "message": "Cancellation rejected.", "fieldErrors": [],
+                    }})
+                    self.cancel.assert_called_once_with(self.db, 17, 42)
 
     def test_unexpected_failure_hides_internal_details(self):
         self.cancel.side_effect = RuntimeError("private database information")
