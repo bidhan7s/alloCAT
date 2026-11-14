@@ -17,12 +17,13 @@ from uuid import uuid4
 
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.legacy_booking_copy import copy_legacy_booking, copy_missing_legacy_bookings
+from app.legacy_booking_comparison import ALLOCATION_FIELDS, RESERVATION_FIELDS
 from app.legacy_booking_reader import (
     classify_legacy_booking,
     list_legacy_reservation_ids,
@@ -84,7 +85,7 @@ class ReservationMigrationTests(unittest.TestCase):
     def setUp(self):
         with self.engine.begin() as connection:
             connection.execute(text(
-                "TRUNCATE check_ins, resource_allocations, reservations RESTART IDENTITY"
+                "TRUNCATE offers, queue_selection_attempts, queue_processing_operations, check_ins, resource_allocations, reservations RESTART IDENTITY"
             ))
 
     def _booking(self, resource_id=1, start=START, end=END):
@@ -125,7 +126,7 @@ class ReservationMigrationTests(unittest.TestCase):
                 source.commit()
                 with self.engine.begin() as target:
                     target.execute(text(
-                        "TRUNCATE check_ins, resource_allocations, reservations "
+                        "TRUNCATE offers, queue_selection_attempts, queue_processing_operations, check_ins, resource_allocations, reservations "
                         "RESTART IDENTITY"
                     ))
                 yield source, ids
@@ -141,7 +142,8 @@ class ReservationMigrationTests(unittest.TestCase):
         inspector = inspect(self.engine)
         self.assertEqual(
             set(inspector.get_table_names()),
-            {"reservations", "resource_allocations", "check_ins", "alembic_version"},
+            {"reservations", "resource_allocations", "check_ins", "alembic_version",
+             "queue_processing_operations", "queue_selection_attempts", "offers"},
         )
         with self.engine.connect() as connection:
             context = MigrationContext.configure(connection, opts={"compare_server_default": True})
@@ -156,7 +158,8 @@ class ReservationMigrationTests(unittest.TestCase):
             identity = next(column for column in columns if column["name"] == "id")
             self.assertTrue(identity["identity"]["always"])
             self.assertTrue(all(
-                fk["referred_table"] == "reservations" for fk in inspector.get_foreign_keys(table)
+                fk["referred_table"] in {"reservations", "offers", "queue_processing_operations"}
+                for fk in inspector.get_foreign_keys(table)
             ))
 
     def test_orm_relationship_defaults_and_deadline_round_trip(self):
@@ -198,7 +201,7 @@ class ReservationMigrationTests(unittest.TestCase):
 
         with self.engine.begin() as connection:
             connection.execute(text(
-                "TRUNCATE check_ins, resource_allocations, reservations RESTART IDENTITY"
+                "TRUNCATE offers, queue_selection_attempts, queue_processing_operations, check_ins, resource_allocations, reservations RESTART IDENTITY"
             ))
             copy_legacy_booking(connection, original_reservation, original_allocation)
 
@@ -217,7 +220,7 @@ class ReservationMigrationTests(unittest.TestCase):
 
         with self.engine.begin() as connection:
             connection.execute(text(
-                "TRUNCATE check_ins, resource_allocations, reservations RESTART IDENTITY"
+                "TRUNCATE offers, queue_selection_attempts, queue_processing_operations, check_ins, resource_allocations, reservations RESTART IDENTITY"
             ))
 
         with self.assertRaises(IntegrityError):
@@ -467,11 +470,23 @@ class ReservationMigrationTests(unittest.TestCase):
         self.assertEqual(allocation["id"], allocation_id)
         self.assertEqual(allocation["reservation_id"], reservation_id)
         self.assertEqual(
-            set(reservation), set(self.Reservation.__table__.columns.keys())
+            set(reservation), set(RESERVATION_FIELDS)
         )
+        # This reader returns the legacy import projection, not new queue-owned
+        # allocation fields introduced after the legacy booking schema.
         self.assertEqual(
-            set(allocation), set(self.ResourceAllocation.__table__.columns.keys())
+            set(allocation), set(ALLOCATION_FIELDS)
         )
+        with self.engine.connect() as connection:
+            columns = self.ResourceAllocation.__table__.c
+            stored = connection.execute(
+                select(*(columns[field] for field in ALLOCATION_FIELDS))
+                .where(columns.id == allocation_id)
+            ).mappings().one()
+            self.assertEqual(allocation, dict(stored))
+            self.assertIsNone(connection.scalar(
+                select(columns.queue_operation_id).where(columns.id == allocation_id)
+            ))
 
     def test_load_target_booking_rejects_different_allocation_id_for_reservation(self):
         reservation_id = self._save_booking()
@@ -530,9 +545,25 @@ class ReservationMigrationTests(unittest.TestCase):
 
     def test_additive_migration_preserves_existing_booking_storage(self):
         self._migrate("downgrade", "0001_reservation_storage")
-        reservation_id = self._save_booking()
-
-        self._migrate("upgrade", "head")
+        try:
+            # Seed the historical schema without importing today's allocation
+            # columns into an INSERT against revision 0001.
+            with self.engine.begin() as connection:
+                reservation_id = connection.scalar(text(
+                    "INSERT INTO reservations "
+                    "(user_id, resource_id, start_time, end_time, checkin_deadline) "
+                    "VALUES (7, 1, :start, :end, :deadline) RETURNING id"
+                ), {"start": START, "end": END,
+                    "deadline": START + timedelta(minutes=15)})
+                connection.execute(text(
+                    "INSERT INTO resource_allocations "
+                    "(reservation_id, resource_id, start_time, end_time) "
+                    "VALUES (:id, 1, :start, :end)"
+                ), {"id": reservation_id, "start": START, "end": END})
+        finally:
+            # A failing historical fixture must not break the schema for every
+            # following test in this class.
+            self._migrate("upgrade", "head")
 
         with self.engine.connect() as connection:
             reservation = connection.execute(text(
@@ -644,30 +675,45 @@ class ReservationMigrationTests(unittest.TestCase):
         barrier = Barrier(2)
 
         def attempt():
-            try:
-                with self.engine.begin() as connection:
-                    connection.execute(text("SET LOCAL statement_timeout = '10s'"))
-                    reservation_id = connection.scalar(text(
-                        "INSERT INTO reservations (user_id, resource_id, start_time, end_time) "
-                        "VALUES (7, 1, :start, :end) RETURNING id"
-                    ), {"start": START, "end": END})
-                    barrier.wait(timeout=10)
-                    connection.execute(text(
-                        "INSERT INTO resource_allocations "
-                        "(reservation_id, resource_id, start_time, end_time) "
-                        "VALUES (:id, 1, :start, :end)"
-                    ), {"id": reservation_id, "start": START, "end": END})
-                return "booked"
-            except IntegrityError as error:
-                if error.orig.diag.constraint_name != "ex_resource_allocations_no_overlap":
+            for retry in range(2):
+                try:
+                    with self.engine.begin() as connection:
+                        connection.execute(text("SET LOCAL statement_timeout = '10s'"))
+                        reservation_id = connection.scalar(text(
+                            "INSERT INTO reservations (user_id, resource_id, start_time, end_time) "
+                            "VALUES (7, 1, :start, :end) RETURNING id"
+                        ), {"start": START, "end": END})
+                        if retry == 0:
+                            barrier.wait(timeout=10)
+                        connection.execute(text(
+                            "INSERT INTO resource_allocations "
+                            "(reservation_id, resource_id, start_time, end_time) "
+                            "VALUES (:id, 1, :start, :end)"
+                        ), {"id": reservation_id, "start": START, "end": END})
+                    return "booked"
+                except IntegrityError as error:
+                    if error.orig.diag.constraint_name != "ex_resource_allocations_no_overlap":
+                        raise
+                    return "conflict"
+                except OperationalError as error:
+                    # GiST overlap checks may abort one transaction as a deadlock
+                    # victim. Match booking's single retry after full rollback.
+                    if retry == 0 and getattr(error.orig, "sqlstate", None) == "40P01":
+                        continue
                     raise
-                return "conflict"
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             results = list(executor.map(lambda _: attempt(), range(2)))
         self.assertEqual(sorted(results), ["booked", "conflict"])
         with self.engine.connect() as connection:
             self.assertEqual(connection.scalar(text("SELECT count(*) FROM reservations")), 1)
+            self.assertEqual(connection.scalar(text("SELECT count(*) FROM resource_allocations")), 1)
+            self.assertEqual(connection.scalar(text(
+                "SELECT count(*) FROM reservations r JOIN resource_allocations a "
+                "ON a.reservation_id = r.id AND a.resource_id = r.resource_id "
+                "AND a.start_time = r.start_time AND a.end_time = r.end_time "
+                "WHERE r.status = 'CONFIRMED' AND a.released_at IS NULL"
+            )), 1)
 
     def test_z_downgrade_and_upgrade_are_repeatable(self):
         self._migrate("downgrade", "base")
