@@ -11,6 +11,19 @@ class StopLoop(Exception):
 
 
 class WorkerTests(unittest.TestCase):
+    def test_failed_delivery_scan_does_not_skip_queue_selection(self):
+        from sqlalchemy.exc import OperationalError
+
+        settings = Mock()
+        def poll(factory, *, process_offers):
+            process_offers()
+        with patch.object(worker, "get_settings", return_value=settings), \
+                patch.object(worker, "run_claim_delivery_pass", side_effect=OperationalError("", {}, Exception())), \
+                patch.object(worker, "run_queue_pass") as queue, \
+                patch.object(worker, "run_no_show_loop", side_effect=poll):
+            worker.main()
+        queue.assert_called_once()
+
     def test_slow_offer_pass_does_not_block_polling_or_start_another_pass(self):
         entered, release = Event(), Event()
         settings = Mock()
@@ -32,6 +45,7 @@ class WorkerTests(unittest.TestCase):
 
         with patch.object(worker, "get_settings", return_value=settings), \
                 patch.object(worker, "run_queue_pass", side_effect=slow_offer) as offers, \
+                patch.object(worker, "run_claim_delivery_pass"), \
                 patch.object(worker, "run_no_show_loop", side_effect=poll):
             worker.main()
 
