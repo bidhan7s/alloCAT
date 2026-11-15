@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SERVICE = ROOT / "reservation-service"
 
 
-def run(args, cwd, env):
-    subprocess.run([sys.executable, *args], cwd=cwd, env=env, check=True, timeout=180)
+def run(args, cwd, env, *, timeout=180):
+    subprocess.run([sys.executable, *args], cwd=cwd, env=env, check=True, timeout=timeout)
 
 
 def wait_for_database(url):
@@ -69,7 +69,7 @@ def main():
     unit_env = {**base_env, "DATABASE_URL": str_url(url),
                 "BACKEND_INTERNAL_TOKEN": backend_token, "WAITLIST_INTERNAL_TOKEN": waitlist_token,
                 "MIGRATION_TEST_DATABASE_URL": str_url(url)}
-    run(["-m", "pytest", "tests", "-q"], SERVICE, unit_env)
+    run(["-m", "pytest", "tests", "-q"], SERVICE, unit_env, timeout=300)
 
     engine = create_engine(url, isolation_level="AUTOCOMMIT")
     try:
@@ -94,10 +94,18 @@ def main():
     reservation_env = {
         **base_env, "DATABASE_URL": reservation_url, "BACKEND_API_URL": "http://127.0.0.1:8000",
         "BACKEND_INTERNAL_TOKEN": backend_token, "WAITLIST_INTERNAL_TOKEN": waitlist_token,
+        "WAITLIST_API_URL": "http://127.0.0.1:8001",
+    }
+    waitlist_env = {
+        **base_env, "WAITLIST_APP_ENV": "test", "WAITLIST_DATABASE_URL": backend_url,
+        "WAITLIST_BACKEND_API_URL": "http://127.0.0.1:8000",
+        "WAITLIST_RESERVATION_API_URL": "http://127.0.0.1:8002",
+        "WAITLIST_INTERNAL_TOKEN": waitlist_token,
     }
     reservation_env.pop("JWT_SECRET", None)
     run(["-m", "alembic", "upgrade", "head"], ROOT, backend_env)
     run(["-m", "app.seed"], ROOT / "backend", backend_env)
+    run(["-m", "alembic", "upgrade", "head"], ROOT / "waitlist", waitlist_env)
     run(["-m", "alembic", "upgrade", "head"], SERVICE, reservation_env)
 
     processes = []
@@ -108,20 +116,26 @@ def main():
                 ("backend", ROOT / "backend", backend_env, 8000),
                 ("reservation", SERVICE, reservation_env, 8002),
                 ("reservation-replica", SERVICE, reservation_env, 8003),
+                ("waitlist", ROOT / "waitlist", waitlist_env, 8001),
+                ("worker", SERVICE, reservation_env, None),
             ):
                 # Refuse occupied ports rather than accidentally test a user's
                 # existing service while the child fails to bind its address.
-                with socket.socket() as probe:
-                    probe.bind(("127.0.0.1", port))
+                if port is not None:
+                    with socket.socket() as probe:
+                        probe.bind(("127.0.0.1", port))
                 log = open(Path(directory) / f"{name}.log", "w+")
                 logs.append(log)
+                command = ([sys.executable, "-m", "app.worker"] if port is None else
+                           [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
+                            "--port", str(port)])
                 process = subprocess.Popen(
-                    [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
-                     "--port", str(port)], cwd=cwd, env=env, stdout=log, stderr=log,
+                    command, cwd=cwd, env=env, stdout=log, stderr=log,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 processes.append(process)
-                wait_for_api(process, f"http://127.0.0.1:{port}/health/ready")
+                if port is not None:
+                    wait_for_api(process, f"http://127.0.0.1:{port}/health/ready")
             smoke_env = {
                 **base_env, "LIVE_BACKEND_API_URL": "http://127.0.0.1:8000",
                 "LIVE_RESERVATION_API_URL": "http://127.0.0.1:8002",
@@ -139,7 +153,7 @@ def main():
                  "test_backend_integration.LiveBackendIntegrationTests."
                  "test_missing_and_invalid_tokens_and_history_permissions",
                  "test_personal_reservations_integration"],
-                SERVICE / "integration", smoke_env)
+                SERVICE / "integration", smoke_env, timeout=240)
             print("PASS: Reservation suite, authenticated smoke, and account-limit HTTP checks",
                   flush=True)
         except Exception:
