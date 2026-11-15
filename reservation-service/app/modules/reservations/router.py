@@ -12,8 +12,11 @@ from app.core.db import get_db, settings
 from app.modules.reservations.account_limit import MAXIMUM_ACCOUNT_RESERVATIONS
 from app.modules.reservations.availability import unavailable_resource_ids
 from app.modules.reservations.availability_schemas import (
-    AvailabilityItem, AvailabilityRequest, AvailabilityResponse,
+    AvailabilityItem,
+    AvailabilityRequest,
+    AvailabilityResponse,
 )
+from app.modules.reservations.claim_dependencies import get_claim_coordination_check
 from app.modules.reservations.dependencies import (
     BookingContext,
     CancellationContext,
@@ -25,23 +28,24 @@ from app.modules.reservations.dependencies import (
     get_personal_reservations_context,
 )
 from app.modules.reservations.errors import ReservationContractRoute, reservation_error
+from app.modules.reservations.offer_claims import ClaimCoordinationCheck, claim_offer
 from app.modules.reservations.qr import generate_room_qr_svg
 from app.modules.reservations.schemas import (
     MAX_RESOURCE_ID,
-    PersonalReservationsResponse,
     BookingRulesResponse,
+    PersonalReservationsResponse,
     ReservationCancelled,
-    ReservationCheckInBody,
     ReservationCheckedIn,
+    ReservationCheckInBody,
     ReservationCreateBody,
     ReservationCreated,
 )
 from app.modules.reservations.service import (
+    MIN_DURATION_MINUTES,
     cancel_reservation,
     check_in_reservation,
     create_reservation,
     get_personal_reservations,
-    MIN_DURATION_MINUTES,
 )
 
 reservations_router = APIRouter(
@@ -124,6 +128,24 @@ def personal_reservations(
         db,
         context.user_id,
         get_resource=context.get_resource,
+    )
+
+
+@reservations_router.post(
+    "/offers/{offer_id}/claim",
+    status_code=status.HTTP_200_OK,
+    response_model=ReservationCreated,
+)
+def claim(
+    offer_id: Annotated[int, Path(gt=0, le=9223372036854775807)],
+    context: Annotated[BookingContext, Depends(get_booking_context)],
+    check_coordination: Annotated[ClaimCoordinationCheck, Depends(get_claim_coordination_check)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, str]:
+    """Accept an owned offer or replay its saved reservation."""
+    return claim_offer(
+        db, context.user_id, offer_id, get_resource=context.get_resource,
+        check_coordination=check_coordination,
     )
 
 
