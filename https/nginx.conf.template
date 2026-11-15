@@ -1,0 +1,31 @@
+server {
+    listen 80 default_server;
+    return 444;
+}
+
+server {
+    listen 80;
+    server_name ${PUBLIC_HOSTNAME};
+    return 308 https://${PUBLIC_HOSTNAME}$request_uri;
+}
+
+server {
+    listen 443 ssl default_server;
+    ssl_reject_handshake on;
+}
+
+server {
+    listen 443 ssl;
+    server_name ${PUBLIC_HOSTNAME};
+    ssl_certificate /etc/https/tls.crt;
+    ssl_certificate_key /etc/https/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    location / {
+        proxy_pass http://gateway:81;
+        proxy_set_header Host ${PUBLIC_HOSTNAME};
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}
