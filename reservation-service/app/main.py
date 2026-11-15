@@ -4,6 +4,7 @@ from fastapi import FastAPI
 
 from app.core.config import get_settings
 from app.core.health import router as health_router
+from app.internal_offer_router import router as internal_offer_router
 from app.modules.reservations.router import reservations_router
 
 
@@ -19,6 +20,7 @@ app = FastAPI(title="Allocat Reservation API", version="0.1.0", lifespan=lifespa
 
 app.include_router(health_router)
 app.include_router(reservations_router)
+app.include_router(internal_offer_router)
 
 
 @app.get("/")

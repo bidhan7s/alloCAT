@@ -1,19 +1,21 @@
 """Background processing for overdue reservations."""
 
-from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
 import logging
 import time
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime
 
 import httpx
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.db import SessionLocal
+from app.modules.reservations.claim_delivery import run_claim_delivery_pass
 from app.modules.reservations.no_show import mark_no_show
-from app.modules.reservations.overdue import find_overdue_checkins
 from app.modules.reservations.offer_eligibility import has_offer_capacity
+from app.modules.reservations.overdue import find_overdue_checkins
 from app.modules.reservations.queue_processing import run_queue_pass
 
 SessionFactory = Callable[[], Session]
@@ -68,7 +70,7 @@ def run_no_show_loop(
         if process_offers is not None:
             try:
                 process_offers()
-            except Exception:
+            except Exception:  # noqa: BLE001 -- keep polling after any scheduled task failure
                 logger.error("Offer pass failed; retrying on the next poll")
 
         elapsed_seconds = monotonic_clock() - pass_started_at
@@ -79,9 +81,17 @@ def main() -> None:
     settings = get_settings()
     if settings.backend_internal_token is None or settings.waitlist_internal_token is None:
         raise RuntimeError("BACKEND_INTERNAL_TOKEN and WAITLIST_INTERNAL_TOKEN are required for startup")
-    with httpx.Client(trust_env=False) as client:
+    with httpx.Client(trust_env=False) as client:  # noqa: SIM117 -- retain existing executor lifetime
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="offers") as executor:
             offer_pass: Future[None] | None = None
+
+            def process_offer_work() -> None:
+                # Delivery is independent of completed queue-operation selection.
+                try:
+                    run_claim_delivery_pass(SessionLocal, client, settings)
+                except SQLAlchemyError as exc:
+                    logger.error("Claim delivery scan failed (%s); retrying next pass", type(exc).__name__)
+                run_queue_pass(SessionLocal, client, settings, cap_checker=has_offer_capacity)
 
             def schedule_offers() -> None:
                 nonlocal offer_pass
@@ -91,7 +101,7 @@ def main() -> None:
                     if offer_pass.exception() is not None:
                         logger.error("Offer pass failed; retrying on the next poll")
                 offer_pass = executor.submit(
-                    run_queue_pass, SessionLocal, client, settings, cap_checker=has_offer_capacity,
+                    process_offer_work,
                 )
 
             run_no_show_loop(SessionLocal, process_offers=schedule_offers)
