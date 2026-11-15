@@ -1,0 +1,154 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - backend_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  reservation-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${RESERVATION_POSTGRES_DB:?Set RESERVATION_POSTGRES_DB}
+      POSTGRES_USER: ${RESERVATION_POSTGRES_USER:?Set RESERVATION_POSTGRES_USER}
+      POSTGRES_PASSWORD: ${RESERVATION_POSTGRES_PASSWORD:?Set RESERVATION_POSTGRES_PASSWORD}
+    volumes:
+      - reservation_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend-migrate:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile.production
+    environment:
+      DATABASE_URL: ${BACKEND_DATABASE_URL:?Set BACKEND_DATABASE_URL}
+    command: ["python", "-m", "alembic", "-c", "/app/alembic.ini", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  waitlist-migrate:
+    build:
+      context: ./waitlist
+    environment:
+      WAITLIST_APP_ENV: production
+      WAITLIST_DATABASE_URL: ${BACKEND_DATABASE_URL:?Set BACKEND_DATABASE_URL}
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    depends_on:
+      backend-migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  reservation-migrate:
+    build:
+      context: ./reservation-service
+    environment:
+      DATABASE_URL: ${RESERVATION_DATABASE_URL:?Set RESERVATION_DATABASE_URL}
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    depends_on:
+      reservation-db:
+        condition: service_healthy
+    restart: "no"
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile.production
+    environment:
+      APP_ENV: production
+      DATABASE_URL: ${BACKEND_DATABASE_URL:?Set BACKEND_DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      BACKEND_INTERNAL_TOKEN: ${BACKEND_INTERNAL_TOKEN:?Set BACKEND_INTERNAL_TOKEN}
+      CATALOG_AVAILABILITY_SOURCE: reservation_service
+      RESERVATION_API_URL: http://reservation:8000
+      CORS_ORIGINS: '[]'
+    depends_on:
+      backend-migrate:
+        condition: service_completed_successfully
+      waitlist-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  reservation:
+    build:
+      context: ./reservation-service
+      dockerfile: Dockerfile
+    environment:
+      DATABASE_URL: ${RESERVATION_DATABASE_URL:?Set RESERVATION_DATABASE_URL}
+      BACKEND_API_URL: http://backend:8000
+      BACKEND_INTERNAL_TOKEN: ${BACKEND_INTERNAL_TOKEN:?Set BACKEND_INTERNAL_TOKEN}
+      WAITLIST_API_URL: http://waitlist:8001
+      WAITLIST_INTERNAL_TOKEN: ${WAITLIST_INTERNAL_TOKEN:?Set WAITLIST_INTERNAL_TOKEN}
+    depends_on:
+      reservation-migrate:
+        condition: service_completed_successfully
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  waitlist:
+    build:
+      context: ./waitlist
+      dockerfile: Dockerfile
+    environment:
+      WAITLIST_APP_ENV: production
+      WAITLIST_DATABASE_URL: ${BACKEND_DATABASE_URL:?Set BACKEND_DATABASE_URL}
+      WAITLIST_BACKEND_API_URL: http://backend:8000
+      WAITLIST_RESERVATION_API_URL: http://reservation:8000
+      WAITLIST_INTERNAL_TOKEN: ${WAITLIST_INTERNAL_TOKEN:?Set WAITLIST_INTERNAL_TOKEN}
+    depends_on:
+      waitlist-migrate:
+        condition: service_completed_successfully
+      backend:
+        condition: service_healthy
+      reservation:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  reservation-worker:
+    build:
+      context: ./reservation-service
+      dockerfile: Dockerfile
+    command: ["python", "-m", "app.worker"]
+    environment:
+      DATABASE_URL: ${RESERVATION_DATABASE_URL:?Set RESERVATION_DATABASE_URL}
+      BACKEND_API_URL: http://backend:8000
+      BACKEND_INTERNAL_TOKEN: ${BACKEND_INTERNAL_TOKEN:?Set BACKEND_INTERNAL_TOKEN}
+      WAITLIST_API_URL: http://waitlist:8001
+      WAITLIST_INTERNAL_TOKEN: ${WAITLIST_INTERNAL_TOKEN:?Set WAITLIST_INTERNAL_TOKEN}
+    depends_on:
+      reservation:
+        condition: service_healthy
+      waitlist:
+        condition: service_healthy
+    restart: on-failure
+
+volumes:
+  backend_postgres_data:
+  reservation_postgres_data:
