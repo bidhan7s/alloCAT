@@ -4,8 +4,16 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import (
-    BigInteger, CheckConstraint, DateTime, ForeignKeyConstraint, Identity,
-    Index, String, UniqueConstraint, func, text,
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKeyConstraint,
+    Identity,
+    Index,
+    String,
+    UniqueConstraint,
+    func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -35,10 +43,17 @@ class Offer(Base):
     ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    leave_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     close_reason: Mapped[str | None] = mapped_column(String(32))
 
     __table_args__ = (
+        CheckConstraint(
+            "leave_requested_at IS NULL OR (status IN "
+            "('PENDING', 'DECLINED', 'EXPIRED', 'INVALIDATED') "
+            "AND ready_at IS NOT NULL AND leave_requested_at >= ready_at)",
+            name="ck_offers_leave_requested",
+        ),
         ForeignKeyConstraint(
             ["selection_operation_id", "waitlist_entry_id", "user_id"],
             ["queue_selection_attempts.operation_id",
