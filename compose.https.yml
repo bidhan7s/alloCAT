@@ -1,0 +1,31 @@
+# Opt in with: docker compose -f compose.production.yml -f compose.https.yml ...
+services:
+  https-ingress:
+    image: nginx:alpine
+    environment:
+      PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:?Set PUBLIC_HOSTNAME}
+      NGINX_ENVSUBST_FILTER: PUBLIC_HOSTNAME
+    volumes:
+      - type: bind
+        source: ./https/nginx.conf.template
+        target: /etc/nginx/templates/default.conf.template
+        read_only: true
+      - type: bind
+        source: ${TLS_CERT_PATH:?Set TLS_CERT_PATH}
+        target: /etc/https/tls.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TLS_KEY_PATH:?Set TLS_KEY_PATH}
+        target: /etc/https/tls.key
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      gateway:
+        condition: service_started
+    restart: unless-stopped
