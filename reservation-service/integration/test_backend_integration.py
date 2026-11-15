@@ -63,6 +63,25 @@ class LiveServiceTestCase(unittest.TestCase):
                 raise AssertionError(f"Fixture identity failed: HTTP {identity.status_code}")
             cls.accounts[name] = {"headers": headers, "id": identity.json()["id"]}
 
+    def setUp(self):
+        self._clear_booking_fixtures()
+        self.addCleanup(self._clear_booking_fixtures)
+
+    def _clear_booking_fixtures(self):
+        # setUpClass permits only the isolated integration databases. Remove
+        # bookings for these fictional accounts, not other suites' accounts or
+        # all storage: SCRUM-99's two-booking limit must start fresh per test.
+        account_ids = [int(account["id"]) for account in self.accounts.values()]
+        with self.reservation_db.begin() as connection:
+            for table in ("check_ins", "resource_allocations"):
+                connection.execute(text(
+                    f"DELETE FROM {table} WHERE reservation_id IN "
+                    "(SELECT id FROM reservations WHERE user_id = ANY(:ids))"
+                ), {"ids": account_ids})
+            connection.execute(text(
+                "DELETE FROM reservations WHERE user_id = ANY(:ids)"
+            ), {"ids": account_ids})
+
     def create_resource(self, kind="ROOM", **changes):
         body = {
             "name": f"SCRUM-71 {kind} {uuid4().hex[:12]}",
@@ -497,7 +516,7 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
             self.assertEqual(connection.scalar(text("SELECT count(*) FROM reservations")), 0)
 
     def test_worker_releases_overdue_room_booking(self):
-        room = self.create_resource()
+        room = self.create_resource(category=f"scrum79-worker-{uuid4().hex[:12]}")
         body = self.booking_body(room)
         start = datetime.fromisoformat(body["startTime"]).replace(
             minute=datetime.fromisoformat(body["startTime"]).minute // 15 * 15,

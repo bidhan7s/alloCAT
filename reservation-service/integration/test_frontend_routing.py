@@ -28,6 +28,9 @@ class LiveFrontendRoutingTests(backend_integration.LiveServiceTestCase):
         # The service suite separately forces the database-constraint race.
         for kind in ("ROOM", "EQUIPMENT"):
             with self.subTest(kind=kind):
+                # Each kind is a separate booking-race scenario; the previous
+                # winner and adjacent booking must not consume its account cap.
+                self._clear_booking_fixtures()
                 resource = self.create_resource(kind)
                 body = self.booking_body(resource)
                 barrier = Barrier(2)
