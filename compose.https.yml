@@ -28,3 +28,4 @@ services:
     depends_on:
       gateway:
         condition: service_started
+    restart: unless-stopped

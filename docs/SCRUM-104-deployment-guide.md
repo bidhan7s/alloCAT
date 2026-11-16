@@ -50,11 +50,12 @@ Startup follows the conditions in the Compose file:
    starts after its migration and Backend health pass. Waitlist starts after its
    migration and Backend and Reservation health pass.
 4. `reservation-worker` starts after Reservation and Waitlist are healthy and
-   runs `python -m app.worker` with an `on-failure` restart policy. The gateway
+   runs `python -m app.worker` with an `unless-stopped` restart policy. The gateway
    waits for Backend, Reservation, and Waitlist health.
 
 Database health means PostgreSQL accepts connections; it does not mean the schema
-is current. The completed migration jobs provide that startup gate. The worker
+is current. The completed migration jobs provide that startup gate. Long-running
+services use `unless-stopped`; migration jobs use `restart: "no"`. The worker
 rechecks stored deadlines after a restart, but the restart policy alone does not
 prove no-show timing or recovery after a host outage.
 

@@ -12,6 +12,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
 
   reservation-db:
     image: postgres:16-alpine
@@ -26,6 +27,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
 
   backend-migrate:
     build:
@@ -85,6 +87,7 @@ services:
       timeout: 3s
       retries: 10
       start_period: 5s
+    restart: unless-stopped
 
   reservation:
     build:
@@ -107,6 +110,7 @@ services:
       timeout: 3s
       retries: 10
       start_period: 5s
+    restart: unless-stopped
 
   waitlist:
     build:
@@ -130,6 +134,7 @@ services:
       interval: 10s
       timeout: 3s
       retries: 3
+    restart: unless-stopped
 
   reservation-worker:
     build:
@@ -147,7 +152,7 @@ services:
         condition: service_healthy
       waitlist:
         condition: service_healthy
-    restart: on-failure
+    restart: unless-stopped
 
   gateway:
     build:
@@ -162,6 +167,7 @@ services:
         condition: service_healthy
       waitlist:
         condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   backend_postgres_data:
