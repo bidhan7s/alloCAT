@@ -87,6 +87,7 @@ class LiveCatalogAvailabilityTests(backend_integration.LiveServiceTestCase):
             headers=self.accounts["student"]["headers"],
         )
         self.assertEqual(cancellation.status_code, 200, cancellation.text)
+        self.wait_for_queue_release(reservation.json()["id"])
         for path in CATALOG_PATHS:
             body = self.assert_catalog(self.catalog(path))
             self.assertEqual(body["pagination"]["totalItems"], 2)
@@ -140,7 +141,9 @@ class LiveCatalogAvailabilityTests(backend_integration.LiveServiceTestCase):
         })
 
     def test_catalog_filtering_and_pagination_span_multiple_availability_batches(self):
-        # Bulk rows and offer-owned claims are fixtures, not an offer-lifecycle test.
+        # Bulk availability fixtures need real allocation owners. The old fake
+        # offer IDs violate SCRUM-87's offer foreign key. This read-path fixture
+        # deliberately bypasses booking policy; API creation/caps are tested elsewhere.
         with self.backend_db.begin() as connection:
             ids = sorted(connection.execute(text(
                 "INSERT INTO resources (name, kind, category, capacity, location, features) "
@@ -148,34 +151,30 @@ class LiveCatalogAvailabilityTests(backend_integration.LiveServiceTestCase):
                 "'Integration lab', ARRAY['whiteboard']::text[] "
                 "FROM generate_series(1, 503) AS n RETURNING id"
             ), {"category": self.category}).scalars())
-        try:
-            with self.reservation_db.begin() as connection:
-                connection.execute(text(
-                    "INSERT INTO resource_allocations (resource_id, offer_id, start_time, end_time) "
-                    "VALUES (:resource_id, :offer_id, :start_time, :end_time)"
-                ), [{
-                    "resource_id": resource_id, "offer_id": 10000000000 + resource_id,
-                    "start_time": self.start, "end_time": self.end,
-                } for resource_id in ids[:500]])
-            for path in CATALOG_PATHS:
-                with self.subTest(path=path):
-                    first = self.assert_catalog(self.catalog(path, pageSize=2))
-                    second = self.assert_catalog(self.catalog(path, pageSize=2, page=2))
-                    self.assertEqual([item["id"] for item in first["items"]], [
-                        str(resource_id) for resource_id in ids[500:502]
-                    ])
-                    self.assertEqual(first["pagination"], {
-                        "page": 1, "pageSize": 2, "totalItems": 3, "totalPages": 2,
-                    })
-                    self.assertEqual([item["id"] for item in second["items"]], [str(ids[502])])
-        finally:
-            with self.reservation_db.begin() as connection:
-                connection.execute(text(
-                    "DELETE FROM resource_allocations WHERE resource_id = ANY(:ids)"
-                ), {"ids": ids})
-            with self.backend_db.begin() as connection:
-                connection.execute(text("DELETE FROM resources WHERE category = :category"),
-                                   {"category": self.category})
+        with self.reservation_db.begin() as connection:
+            connection.execute(text(
+                "WITH booked AS ("
+                "INSERT INTO reservations (user_id, resource_id, start_time, end_time, checkin_deadline) "
+                "SELECT :user_id, resource_id, :start_time, :end_time, :deadline "
+                "FROM unnest(CAST(:ids AS bigint[])) AS resource_id "
+                "RETURNING id, resource_id, start_time, end_time) "
+                "INSERT INTO resource_allocations (reservation_id, resource_id, start_time, end_time) "
+                "SELECT id, resource_id, start_time, end_time FROM booked"
+            ), {"user_id": int(self.accounts["student"]["id"]), "ids": ids[:500],
+                "start_time": self.start, "end_time": self.end,
+                "deadline": self.start + timedelta(minutes=15)})
+        # Retain the unique fixtures until the disposable stack is removed.
+        for path in CATALOG_PATHS:
+            with self.subTest(path=path):
+                first = self.assert_catalog(self.catalog(path, pageSize=2))
+                second = self.assert_catalog(self.catalog(path, pageSize=2, page=2))
+                self.assertEqual([item["id"] for item in first["items"]], [
+                    str(resource_id) for resource_id in ids[500:502]
+                ])
+                self.assertEqual(first["pagination"], {
+                    "page": 1, "pageSize": 2, "totalItems": 3, "totalPages": 2,
+                })
+                self.assertEqual([item["id"] for item in second["items"]], [str(ids[502])])
 
     def test_batch_endpoint_verifies_both_roles_and_returns_no_booking_details(self):
         resource = self.resource("SCRUM-72 Batch booked")

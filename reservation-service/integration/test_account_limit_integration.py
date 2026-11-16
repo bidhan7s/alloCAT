@@ -17,30 +17,6 @@ from test_backend_integration import LiveServiceTestCase
 
 
 class LiveAccountLimitIntegrationTests(LiveServiceTestCase):
-    def new_account(self, role="student"):
-        email = f"scrum99-{uuid4().hex}@example.com"
-        password = "SCRUM-99 isolated account password!"
-        registered = self.backend.post("/api/v1/auth/register", json={
-            "name": "SCRUM-99 HTTP test", "email": email, "password": password,
-        })
-        self.assertEqual(registered.status_code, 201, registered.text)
-        account_id = registered.json()["id"]
-        self.assertEqual(registered.json()["role"], "student")
-        if role == "administrator":
-            # Provision only this newly registered fictional test administrator.
-            # Public registration must remain unable to grant administrator rights.
-            with self.backend_db.begin() as connection:
-                connection.execute(text("UPDATE users SET role = 'administrator' WHERE id = :id"),
-                                   {"id": int(account_id)})
-        login = self.backend.post("/api/v1/auth/login", json={"email": email, "password": password})
-        self.assertEqual(login.status_code, 200, login.text)
-        headers = {"Authorization": f"Bearer {login.json()['accessToken']}"}
-        identity = self.backend.get("/api/v1/users/me", headers=headers)
-        self.assertEqual(identity.status_code, 200, identity.text)
-        self.assertEqual(identity.json()["id"], account_id)
-        self.assertEqual(identity.json()["role"], role)
-        return {"id": account_id, "headers": headers}
-
     def new_resources(self):
         return [self.create_resource(
             kind, name=f"SCRUM-99 HTTP {uuid4().hex[:12]}", category="scrum99-test",
@@ -115,12 +91,13 @@ class LiveAccountLimitIntegrationTests(LiveServiceTestCase):
             {item["id"]: item["status"] for item in history.json()["items"]},
             {created_ids[0]: "CANCELLED", created_ids[1]: "CONFIRMED", created_ids[2]: "CONFIRMED"},
         )
+        self.wait_for_queue_release(created_ids[0])
         reservations, allocations = self.snapshot(account, resources)
         self.assertEqual((len(reservations), len(allocations)), (3, 4))
-        self.assertEqual(sum(row["released_at"] is None for row in allocations), 3)
+        self.assertEqual(sum(row["released_at"] is None for row in allocations), 2)
         processing_holds = [row for row in allocations if row["queue_operation_id"] is not None]
         self.assertEqual(len(processing_holds), 1)
-        self.assertIsNone(processing_holds[0]["released_at"])
+        self.assertIsNotNone(processing_holds[0]["released_at"])
         cancelled_allocation = next(
             row for row in allocations if str(row["reservation_id"]) == created_ids[0]
         )

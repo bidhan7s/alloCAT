@@ -78,6 +78,7 @@ class LivePersonalReservationsTests(backend_integration.LiveServiceTestCase):
                 self.assertEqual(items[admin_id]["status"], "CANCELLED")
                 self.assertNotIn(student_id, items)
                 # Rebooking proves that cancellation released the allocation.
+                self.wait_for_queue_release(admin_id)
                 replacement = self.book(body, "other")
                 self.assertEqual(replacement.status_code, 201, replacement.text)
                 self.assertEqual(self.records(admin_id), (saved, allocation))
@@ -161,6 +162,7 @@ class LivePersonalReservationsTests(backend_integration.LiveServiceTestCase):
             datetime.fromisoformat(cancellation.json()["releasedAt"]),
         )
         self.assertEqual(saved_allocation["released_at"], saved_reservation["released_at"])
+        self.wait_for_queue_release(original_id)
         assert_availability(True)
 
         replacement = self.book(body, "other")
