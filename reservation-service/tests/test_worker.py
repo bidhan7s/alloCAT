@@ -18,7 +18,7 @@ class WorkerTests(unittest.TestCase):
         from sqlalchemy.exc import OperationalError
 
         settings = Mock()
-        def poll(factory, *, process_offers):
+        def poll(factory, *, process_offers, process_notifications):
             process_offers()
         with patch.object(worker, "get_settings", return_value=settings), \
                 patch.object(worker, "run_claim_delivery_pass", side_effect=OperationalError("", {}, Exception())), \
@@ -26,6 +26,26 @@ class WorkerTests(unittest.TestCase):
                 patch.object(worker, "run_no_show_loop", side_effect=poll):
             worker.main()
         queue.assert_called_once()
+
+    def test_notification_pass_processes_offers_and_bookings(self):
+        factory = Mock()
+        with patch.object(worker, "run_offer_notification_pass", return_value=2) as offers, \
+                patch.object(worker, "run_booking_notification_pass", return_value=3) as bookings:
+            self.assertEqual(worker.run_notification_pass(factory), 5)
+        offers.assert_called_once_with(factory)
+        bookings.assert_called_once_with(factory)
+
+    def test_one_failed_notification_type_does_not_prevent_the_other(self):
+        for failed in ("offers", "bookings"):
+            with self.subTest(failed=failed):
+                factory = Mock()
+                with patch.object(worker, "run_offer_notification_pass", return_value=1) as offers, \
+                        patch.object(worker, "run_booking_notification_pass", return_value=1) as bookings:
+                    (offers if failed == "offers" else bookings).side_effect = RuntimeError("offline")
+                    with self.assertLogs("app.worker", level="ERROR"):
+                        self.assertEqual(worker.run_notification_pass(factory), 1)
+                offers.assert_called_once_with(factory)
+                bookings.assert_called_once_with(factory)
 
     def test_slow_offer_pass_does_not_block_polling_or_start_another_pass(self):
         entered, release = Event(), Event()
@@ -73,7 +93,7 @@ class WorkerTests(unittest.TestCase):
 
         offer_started = Event()
         with patch.object(worker, "get_settings", return_value=Mock()), \
-                patch.object(worker, "run_booking_notification_pass", side_effect=slow_notification) as notifications, \
+                patch.object(worker, "run_notification_pass", side_effect=slow_notification) as notifications, \
                 patch.object(worker, "run_queue_pass", side_effect=lambda *a, **k: offer_started.set()), \
                 patch.object(worker, "run_no_show_loop", side_effect=poll):
             worker.main()

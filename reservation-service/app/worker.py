@@ -1,4 +1,4 @@
-"""Background processing for no-shows, offers, and booking notifications."""
+"""Background processing for no-shows, offers, and recipient notifications."""
 
 import logging
 import time
@@ -12,9 +12,9 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.db import SessionLocal
+from app.modules.notifications.processing import run_booking_notification_pass, run_offer_notification_pass
 from app.modules.reservations.claim_delivery import run_claim_delivery_pass
 from app.modules.reservations.completion import complete_reservation, find_due_completions
-from app.modules.notifications.processing import run_booking_notification_pass
 from app.modules.reservations.no_show import mark_no_show
 from app.modules.reservations.offer_eligibility import has_offer_capacity
 from app.modules.reservations.overdue import find_overdue_checkins
@@ -106,6 +106,20 @@ def run_completion_pass(as_of: datetime, session_factory: SessionFactory) -> int
     return changed
 
 
+def run_notification_pass(session_factory: SessionFactory) -> int:
+    """Run both bounded notice passes; one failure must not prevent the other."""
+    completed = 0
+    for name, process in (
+        ("Offer", run_offer_notification_pass),
+        ("Booking", run_booking_notification_pass),
+    ):
+        try:
+            completed += process(session_factory)
+        except Exception:
+            logger.error("%s notification pass failed; retrying on the next poll", name)
+    return completed
+
+
 def main() -> None:
     settings = get_settings()
     if settings.backend_internal_token is None or settings.waitlist_internal_token is None:
@@ -141,7 +155,7 @@ def main() -> None:
                         return
                     if notification_pass.exception() is not None:
                         logger.error("Notification pass failed; retrying on the next poll")
-                notification_pass = executor.submit(run_booking_notification_pass, SessionLocal)
+                notification_pass = executor.submit(run_notification_pass, SessionLocal)
 
             run_no_show_loop(
                 SessionLocal, process_offers=schedule_offers,
