@@ -143,7 +143,8 @@ class ReservationMigrationTests(unittest.TestCase):
         self.assertEqual(
             set(inspector.get_table_names()),
             {"reservations", "resource_allocations", "check_ins", "alembic_version",
-             "queue_processing_operations", "queue_selection_attempts", "offers"},
+             "queue_processing_operations", "queue_selection_attempts", "offers",
+             "notifications"},
         )
         with self.engine.connect() as connection:
             context = MigrationContext.configure(connection, opts={"compare_server_default": True})
@@ -567,7 +568,8 @@ class ReservationMigrationTests(unittest.TestCase):
 
         with self.engine.connect() as connection:
             reservation = connection.execute(text(
-                "SELECT status, checkin_deadline FROM reservations WHERE id = :id"
+                "SELECT status, checkin_deadline, booking_notification_pending "
+                "FROM reservations WHERE id = :id"
             ), {"id": reservation_id}).one()
             allocation = connection.execute(text(
                 "SELECT reservation_id, resource_id, start_time, end_time, released_at "
@@ -576,6 +578,7 @@ class ReservationMigrationTests(unittest.TestCase):
             check_in_count = connection.scalar(text("SELECT count(*) FROM check_ins"))
 
         self.assertEqual(reservation.status, "CONFIRMED")
+        self.assertFalse(reservation.booking_notification_pending)
         self.assertEqual(reservation.checkin_deadline, START + timedelta(minutes=15))
         self.assertEqual(allocation.reservation_id, reservation_id)
         self.assertEqual(allocation.resource_id, 1)

@@ -21,7 +21,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import Settings
-from app.models import Offer, QueueProcessingOperation, QueueSelectionAttempt, Reservation, ResourceAllocation
+from app.models import Notification, Offer, QueueProcessingOperation, QueueSelectionAttempt, Reservation, ResourceAllocation
+from app.modules.notifications.processing import run_offer_notification_pass
 from app.modules.reservations import queue_processing as processing
 from app.modules.reservations.offer_eligibility import has_offer_capacity
 from app.modules.reservations.queue_release import protect_released_capacity
@@ -61,28 +62,34 @@ def engine():
 
 
 @pytest.fixture
-def context(engine):
+def context(engine, request):
+    release_at = getattr(request, "param", NOW)
+    late_release = release_at >= START
     with engine.begin() as connection:
         connection.execute(text(
-            "TRUNCATE offers, queue_selection_attempts, queue_processing_operations, "
+            "TRUNCATE notifications, offers, queue_selection_attempts, queue_processing_operations, "
             "check_ins, resource_allocations, reservations RESTART IDENTITY"
         ))
     factory = sessionmaker(engine, autoflush=False)
     with factory() as db:
         source = Reservation(
             user_id=9, resource_id=12, start_time=START, end_time=END,
-            status="CANCELLED", cancelled_at=NOW, released_at=NOW,
+            status="NO_SHOW" if late_release else "CANCELLED",
+            cancelled_at=None if late_release else release_at,
+            no_show_at=release_at if late_release else None, released_at=release_at,
         )
         source.allocation = ResourceAllocation(
-            resource_id=12, start_time=START, end_time=END, released_at=NOW,
+            resource_id=12, start_time=START, end_time=END, released_at=release_at,
         )
         db.add(source)
         db.flush()
-        operation = protect_released_capacity(db, source, NOW, reason="CANCELLATION")
+        operation = protect_released_capacity(
+            db, source, release_at, reason="NO_SHOW" if late_release else "CANCELLATION",
+        )
         db.commit()
         operation_id = operation.id
     state = SimpleNamespace(
-        factory=factory, operation_id=operation_id, now=NOW, candidates=[(42, 7)],
+        factory=factory, operation_id=operation_id, now=release_at, candidates=[(42, 7)],
         selections={}, acknowledgments={}, calls=[], hooks={}, account_status="ACTIVE",
         account_role="student", resource_status="ACTIVE", check_no_lock=True,
     )
@@ -493,3 +500,85 @@ def test_requires_explicit_capacity_checker():
 def test_cleanup_time_policy_without_remote_dependencies(remaining, reason):
     operation = QueueProcessingOperation(queue_start=START, queue_end=END)
     assert processing._time_reason(operation, END - remaining) == reason
+
+
+@pytest.mark.parametrize("context", [START + timedelta(minutes=15)], indirect=True)
+def test_offer_notice_uses_committed_readiness_and_actual_interval_once(context):
+    run(context)
+    offer = snapshot(context)[2][0]
+    for expected in (1, 0):
+        assert run_offer_notification_pass(context.factory, clock=lambda: context.now) == expected
+    with context.factory() as db:
+        notice = db.scalar(select(Notification))
+        assert (notice.user_id, notice.event_type, notice.event_id) == (7, "OFFER_READY", offer.id)
+        assert notice.payload == {
+            "offerId": str(offer.id), "resourceId": "12",
+            "startTime": offer.start_time.isoformat(), "endTime": END.isoformat(),
+            "expiresAt": offer.expires_at.isoformat(),
+        }
+        assert offer.start_time != offer.queue_start
+
+
+def test_awaiting_ack_creates_no_notice_and_later_recovers(context):
+    with patch.object(processing, "acknowledge_queue_offer", side_effect=RuntimeError("offline")):
+        with pytest.raises(RuntimeError):
+            run(context)
+    assert snapshot(context)[2][0].ready_at is None
+    assert run_offer_notification_pass(context.factory, clock=lambda: context.now) == 0
+    run(context)
+    assert run_offer_notification_pass(context.factory, clock=lambda: context.now) == 1
+
+
+@pytest.mark.parametrize("elapsed,expected", [
+    (timedelta(minutes=45), 1),
+    (timedelta(minutes=45, microseconds=1), 0),
+    (timedelta(hours=1), 0),
+])
+def test_offer_notice_requires_useful_remaining_time(context, elapsed, expected):
+    context.now = START
+    context.settings.reservation_offer_ttl_minutes = 60
+    run(context)
+    assert run_offer_notification_pass(context.factory, clock=lambda: START + elapsed) == expected
+
+
+def test_offer_notice_rechecks_expiry_after_candidate_query(context):
+    run(context)
+    times = iter((NOW, NOW + timedelta(minutes=5)))
+    assert run_offer_notification_pass(context.factory, clock=lambda: next(times)) == 0
+    with context.factory() as db:
+        assert db.scalar(select(Notification)) is None
+
+
+def test_declined_offer_creates_no_delayed_notice(context):
+    run(context)
+    with context.factory() as db, db.begin():
+        offer = db.scalar(select(Offer))
+        offer.status, offer.closed_at, offer.close_reason = "DECLINED", NOW, "RECIPIENT_DECLINED"
+        db.scalar(select(ResourceAllocation).where(
+            ResourceAllocation.offer_id == offer.id
+        )).released_at = NOW
+    assert run_offer_notification_pass(context.factory, clock=lambda: NOW) == 0
+
+
+def test_offer_notice_failure_does_not_undo_readiness_and_retries(context):
+    run(context)
+    with patch("app.modules.notifications.processing.insert", side_effect=RuntimeError("unavailable")):
+        assert run_offer_notification_pass(context.factory, clock=lambda: NOW) == 0
+    offer = snapshot(context)[2][0]
+    assert (offer.status, offer.ready_at) == ("PENDING", NOW)
+    assert run_offer_notification_pass(context.factory, clock=lambda: NOW) == 1
+
+
+def test_concurrent_offer_notice_passes_create_one_notice(context):
+    run(context)
+    barrier = Barrier(2)
+
+    def notify():
+        barrier.wait(timeout=5)
+        return run_offer_notification_pass(context.factory, clock=lambda: NOW)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: notify(), range(2)))
+    assert sum(results) == 1
+    with context.factory() as db:
+        assert len(list(db.scalars(select(Notification)))) == 1

@@ -1,4 +1,4 @@
-"""Background processing for overdue reservations."""
+"""Background processing for no-shows, offers, and recipient notifications."""
 
 import logging
 import time
@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.db import SessionLocal
+from app.modules.notifications.processing import run_booking_notification_pass, run_offer_notification_pass
+from app.modules.notifications.reminders import run_room_reminder_pass
 from app.modules.reservations.claim_delivery import run_claim_delivery_pass
 from app.modules.reservations.completion import complete_reservation, find_due_completions
 from app.modules.reservations.no_show import mark_no_show
@@ -57,6 +59,7 @@ def run_no_show_loop(
     wait: Callable[[float], None] = time.sleep,
     interval_seconds: float = 30.0,
     process_offers: Callable[[], None] | None = None,
+    process_notifications: Callable[[], None] | None = None,
 ) -> None:
     """Run no-show passes immediately and repeatedly without overlapping them."""
     while True:
@@ -79,6 +82,12 @@ def run_no_show_loop(
             except Exception:  # noqa: BLE001 -- keep polling after any scheduled task failure
                 logger.error("Offer pass failed; retrying on the next poll")
 
+        if process_notifications is not None:
+            try:
+                process_notifications()
+            except Exception:
+                logger.error("Notification pass failed; retrying on the next poll")
+
         elapsed_seconds = monotonic_clock() - pass_started_at
         wait(max(0.0, interval_seconds - elapsed_seconds))
 
@@ -98,13 +107,29 @@ def run_completion_pass(as_of: datetime, session_factory: SessionFactory) -> int
     return changed
 
 
+def run_notification_pass(session_factory: SessionFactory) -> int:
+    """Run both bounded notice passes; one failure must not prevent the other."""
+    completed = 0
+    for name, process in (
+        ("Offer", run_offer_notification_pass),
+        ("Room reminder", run_room_reminder_pass),
+        ("Booking", run_booking_notification_pass),
+    ):
+        try:
+            completed += process(session_factory)
+        except Exception:
+            logger.error("%s notification pass failed; retrying on the next poll", name)
+    return completed
+
+
 def main() -> None:
     settings = get_settings()
     if settings.backend_internal_token is None or settings.waitlist_internal_token is None:
         raise RuntimeError("BACKEND_INTERNAL_TOKEN and WAITLIST_INTERNAL_TOKEN are required for startup")
     with httpx.Client(trust_env=False) as client:  # noqa: SIM117 -- retain existing executor lifetime
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="offers") as executor:
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="reservation-work") as executor:
             offer_pass: Future[None] | None = None
+            notification_pass: Future[int] | None = None
 
             def process_offer_work() -> None:
                 # Delivery is independent of completed queue-operation selection.
@@ -125,7 +150,19 @@ def main() -> None:
                     process_offer_work,
                 )
 
-            run_no_show_loop(SessionLocal, process_offers=schedule_offers)
+            def schedule_notifications() -> None:
+                nonlocal notification_pass
+                if notification_pass is not None:
+                    if not notification_pass.done():
+                        return
+                    if notification_pass.exception() is not None:
+                        logger.error("Notification pass failed; retrying on the next poll")
+                notification_pass = executor.submit(run_notification_pass, SessionLocal)
+
+            run_no_show_loop(
+                SessionLocal, process_offers=schedule_offers,
+                process_notifications=schedule_notifications,
+            )
 
 
 if __name__ == "__main__":

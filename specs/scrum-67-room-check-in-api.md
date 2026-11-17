@@ -33,6 +33,13 @@ Jira requires an owned, `CONFIRMED` room reservation, the matching room QR, and
 `start_time <= server_now < checkin_deadline`. Equipment is excluded. Use the
 stored start-plus-15-minute deadline, not a recomputed value.
 
+SCRUM-95 room reminders become eligible at booking start and strictly before
+the stored check-in deadline. Require a confirmed booking with an unreleased
+allocation and no successful check-in; equipment has no room deadline.
+Reminder creation uses the same reservation lock as check-in and no-show
+processing. Stored reminders remain in history but are hidden by notification
+list/read operations once the booking is no longer eligible.
+
 The chosen check-in policy additionally requires a live resource API response
 confirming kind `ROOM` and status `ACTIVE`. Reject disabled, maintenance,
 retired, or deleted resources. These are explicit check-in decisions, not rules

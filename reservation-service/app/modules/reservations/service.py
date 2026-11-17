@@ -341,6 +341,7 @@ def create_reservation(
             enforce_account_reservation_limit(db, user_id)
             reservation = Reservation(
                 user_id=user_id, resource_id=data.resource_id, start_time=start, end_time=end,
+                booking_notification_pending=True,
                 checkin_deadline=(
                     start + timedelta(minutes=CHECKIN_GRACE_MINUTES)
                     if resource.kind == "ROOM" else None

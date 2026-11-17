@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     FetchedValue,
@@ -48,6 +49,11 @@ class Reservation(Base):
     )
     # Check-in and no-show processing must use this same stored deadline.
     checkin_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Saved with new bookings; cleared atomically when their notice is stored.
+    booking_notification_pending: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false")
+    )
+    booking_notification_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Preserve the existing column even though offers are outside this task.
     offer_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -97,6 +103,10 @@ class Reservation(Base):
         ),
         Index("ix_reservations_resource_start", "resource_id", "start_time"),
         Index("ix_reservations_user_start", "user_id", "start_time"),
+        Index(
+            "ix_reservations_pending_notification", "id",
+            postgresql_where=text("booking_notification_pending IS TRUE"),
+        ),
         Index(
             "ix_reservations_checkin_deadline_pending",
             "checkin_deadline",
