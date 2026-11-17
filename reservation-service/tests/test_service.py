@@ -1126,6 +1126,9 @@ class BookingServiceTests(unittest.TestCase):
         self.assertEqual(self._counts(), (1, 1))
 
         with self.engine.connect() as connection:
+            self.assertTrue(connection.scalar(text(
+                "SELECT booking_notification_pending FROM reservations"
+            )))
             deadline = connection.scalar(text(
                 "SELECT checkin_deadline FROM reservations"
             ))
@@ -2994,6 +2997,9 @@ class BookingServiceTests(unittest.TestCase):
         self._book()
 
         with self.engine.connect() as connection:
+            self.assertTrue(connection.scalar(text(
+                "SELECT booking_notification_pending FROM reservations"
+            )))
             deadline = connection.scalar(text(
                 "SELECT checkin_deadline FROM reservations"
             ))
