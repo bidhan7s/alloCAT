@@ -69,4 +69,5 @@ pipelines:
           - MIGRATION_TEST_DATABASE_URL="$DATABASE_URL" pytest
           - cd ../waitlist
           - WAITLIST_DATABASE_URL="$DATABASE_URL" alembic upgrade head
+          - (cd .. && python ci/check_shared_migration_heads.py)
           - MIGRATION_TEST_DATABASE_URL="$DATABASE_URL" pytest
