@@ -143,7 +143,8 @@ class ReservationMigrationTests(unittest.TestCase):
         self.assertEqual(
             set(inspector.get_table_names()),
             {"reservations", "resource_allocations", "check_ins", "alembic_version",
-             "queue_processing_operations", "queue_selection_attempts", "offers"},
+             "queue_processing_operations", "queue_selection_attempts", "offers",
+             "notifications"},
         )
         with self.engine.connect() as connection:
             context = MigrationContext.configure(connection, opts={"compare_server_default": True})
