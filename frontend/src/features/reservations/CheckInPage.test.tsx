@@ -2,6 +2,10 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { Link, MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import jsQR from "jsqr";
+
+vi.mock("jsqr", () => ({ default: vi.fn() }));
+
 import App from "../../App";
 import { AuthContext, type AuthState } from "../auth/context";
 import { ApiError } from "../auth/api";
@@ -42,7 +46,7 @@ const result: ReservationCheckedIn = { id: "9223372036854775807", status: "ACTIV
 
 beforeEach(() => { vi.spyOn(document, "hasFocus").mockReturnValue(true); });
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const selectedRoom: PersonalReservation = {
   id: "9007199254740993", resourceId: "123",
@@ -347,4 +351,64 @@ it("neither focuses nor announces a stale response after an input edit", async (
   expect(document.activeElement).toBe(input);
   expect(screen.queryByRole("region", { name: "Check-in result" })).toBeNull();
   expect(screen.getByRole("status").textContent).toBe("");
+});
+
+
+it("keeps manual check-in available when the selected form camera is unavailable", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse(selectedRoom.startTime));
+  // No mediaDevices API in this environment exercises the real scanner fallback.
+  const request = vi.fn().mockResolvedValueOnce({ items: [selectedRoom] }).mockResolvedValue({ ...result, id: selectedRoom.id });
+  render(page(authFor(request), false, `/check-in?reservationId=${selectedRoom.id}`));
+  await screen.findByRole("form");
+  fireEvent.click(screen.getByRole("button", { name: "Start camera" }));
+  expect(screen.getByText(/Camera unavailable/)).toBeTruthy();
+  const input = screen.getByLabelText("Simulated room QR") as HTMLInputElement;
+  expect(input.disabled).toBe(false);
+  fireEvent.change(input, { target: { value: "room:123" } });
+  expect(request).toHaveBeenCalledTimes(1);
+  submit();
+  await screen.findByText(`Check-in recorded for reservation ${selectedRoom.id}.`);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+
+it("stops an active camera on valid manual submission and ignores a late scan while pending", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse(selectedRoom.startTime));
+  const stop = vi.fn();
+  const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [{ stop }] });
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+  let frame!: FrameRequestCallback;
+  vi.stubGlobal("requestAnimationFrame", vi.fn((callback: FrameRequestCallback) => { frame = callback; return 1; }));
+  const cancelFrame = vi.fn();
+  vi.stubGlobal("cancelAnimationFrame", cancelFrame);
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage: vi.fn(), getImageData: () => ({ data: new Uint8ClampedArray(16) }),
+  } as unknown as CanvasRenderingContext2D);
+  const response = deferred();
+  const request = vi.fn().mockResolvedValueOnce({ items: [selectedRoom] }).mockReturnValueOnce(response.promise);
+  render(page(authFor(request), false, `/check-in?reservationId=${selectedRoom.id}`));
+  await screen.findByRole("form");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Start camera" })); });
+  const preview = screen.getByLabelText("Camera preview") as HTMLVideoElement;
+  Object.defineProperties(preview, { readyState: { value: 2 }, videoWidth: { value: 2 }, videoHeight: { value: 2 } });
+  expect(stop).not.toHaveBeenCalled();
+  const input = screen.getByLabelText("Simulated room QR") as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "room:123" } });
+  fireEvent.click(screen.getByRole("button", { name: "Check in" }));
+  expect(stop).toHaveBeenCalledOnce();
+  expect(cancelFrame).toHaveBeenCalledWith(1);
+  expect(screen.queryByRole("button", { name: "Start camera" })).toBeNull();
+  expect(request).toHaveBeenLastCalledWith(`/v1/reservations/${selectedRoom.id}/check-in`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ qrPayload: "room:123" }),
+  });
+  // A frame already queued before cancellation must not decode or update the form.
+  vi.mocked(jsQR).mockReturnValue({ data: "room:456" } as ReturnType<typeof jsQR>);
+  act(() => frame(0));
+  expect(jsQR).not.toHaveBeenCalled();
+  expect(input.value).toBe("room:123");
+  submit();
+  expect(request).toHaveBeenCalledTimes(2);
+  await act(async () => response.resolve({ ...result, id: selectedRoom.id }));
+  expect(screen.getByText(`Check-in recorded for reservation ${selectedRoom.id}.`)).toBeTruthy();
 });
