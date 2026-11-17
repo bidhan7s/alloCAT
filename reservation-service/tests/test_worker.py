@@ -36,7 +36,7 @@ class WorkerTests(unittest.TestCase):
             if not release.wait(timeout=5):
                 raise RuntimeError("test did not release offer pass")
 
-        def poll(factory, *, process_offers):
+        def poll(factory, *, process_offers, process_notifications):
             try:
                 process_offers()
                 self.assertTrue(entered.wait(timeout=3))
@@ -51,6 +51,56 @@ class WorkerTests(unittest.TestCase):
                 patch.object(worker, "run_claim_delivery_pass"), \
                 patch.object(worker, "run_no_show_loop", side_effect=poll):
             worker.main()
+
+    def test_slow_notification_pass_does_not_block_offer_scheduling_or_overlap(self):
+        entered, release = Event(), Event()
+
+        def slow_notification(*args, **kwargs):
+            entered.set()
+            if not release.wait(timeout=5):
+                raise RuntimeError("test did not release notification pass")
+
+        def poll(factory, *, process_offers, process_notifications):
+            try:
+                process_notifications()
+                self.assertTrue(entered.wait(timeout=3))
+                process_notifications()
+                self.assertEqual(notifications.call_count, 1)
+                process_offers()
+                self.assertTrue(offer_started.wait(timeout=3))
+            finally:
+                release.set()
+
+        offer_started = Event()
+        with patch.object(worker, "get_settings", return_value=Mock()), \
+                patch.object(worker, "run_booking_notification_pass", side_effect=slow_notification) as notifications, \
+                patch.object(worker, "run_queue_pass", side_effect=lambda *a, **k: offer_started.set()), \
+                patch.object(worker, "run_no_show_loop", side_effect=poll):
+            worker.main()
+
+    def test_notification_failure_does_not_stop_no_show_or_offer_polling(self):
+        offers = Mock()
+        with patch.object(worker, "run_no_show_pass") as no_shows:
+            with self.assertLogs("app.worker", level="ERROR"):
+                with self.assertRaises(StopLoop):
+                    worker.run_no_show_loop(
+                        Mock(), process_offers=offers,
+                        process_notifications=Mock(side_effect=RuntimeError("failed")),
+                        wait=Mock(side_effect=[None, StopLoop]),
+                    )
+        self.assertEqual(no_shows.call_count, 2)
+        self.assertEqual(offers.call_count, 2)
+
+    def test_notifications_run_even_when_other_passes_fail(self):
+        notifications = Mock()
+        with patch.object(worker, "run_no_show_pass", side_effect=RuntimeError("failed")):
+            with self.assertLogs("app.worker", level="ERROR"):
+                with self.assertRaises(StopLoop):
+                    worker.run_no_show_loop(
+                        Mock(), process_offers=Mock(side_effect=RuntimeError("failed")),
+                        process_notifications=notifications, wait=Mock(side_effect=StopLoop),
+                    )
+        notifications.assert_called_once_with()
 
     def test_offer_pass_runs_even_when_no_show_pass_fails(self):
         offers = Mock()
