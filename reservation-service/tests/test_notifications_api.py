@@ -1,10 +1,13 @@
-"""Notification listing ownership checks backed by real storage."""
+"""HTTP ownership checks backed by real notification storage."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import Barrier
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from test_notification_storage import notice
 
@@ -89,6 +92,65 @@ def test_client_cannot_choose_list_owner(api, db, role):
     assert [item["id"] for item in response.json()["items"]] == [str(owned)]
 
 
+def test_mark_read_persists_and_retries_keep_first_timestamp(api, db):
+    from app.models import Notification
+
+    client, _ = api
+    notification_id = save(db)
+    path = f"/api/v1/notifications/{notification_id}/read"
+    first = client.patch(path)
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "no-store"
+    assert first.json()["readAt"] is not None
+    assert client.patch(path).json() == first.json()
+    assert client.get("/api/v1/notifications").json()["items"][0] == first.json()
+    with Session(db.get_bind()) as restarted:
+        assert restarted.get(Notification, notification_id).read_at is not None
+
+
+def test_mark_read_preserves_an_older_read_timestamp(api, db):
+    client, _ = api
+    notification_id = save(db, read_at=CREATED + timedelta(minutes=1))
+    response = client.patch(f"/api/v1/notifications/{notification_id}/read")
+    assert response.status_code == 200
+    assert response.json()["readAt"] == "2020-01-06T14:01:00Z"
+
+
+def test_failed_commit_rolls_back_and_hides_internal_details(api, db, monkeypatch):
+    from app.models import Notification
+
+    client, _ = api
+    notification_id = save(db)
+
+    def fail_commit():
+        raise RuntimeError("private database details")
+
+    monkeypatch.setattr(db, "commit", fail_commit)
+    response = client.patch(f"/api/v1/notifications/{notification_id}/read")
+    assert response.status_code == 500
+    assert response.json()["detail"]["code"] == "INTERNAL_ERROR"
+    assert "private database details" not in response.text
+    with Session(db.get_bind()) as restarted:
+        assert restarted.get(Notification, notification_id).read_at is None
+
+
+@pytest.mark.parametrize("role", ["student", "administrator"])
+def test_other_owner_and_missing_ids_return_same_not_found(api, db, role):
+    from app.models import Notification
+
+    client, account = api
+    account["role"] = role
+    foreign_id = save(db, user_id=8)
+    foreign = client.patch(f"/api/v1/notifications/{foreign_id}/read")
+    missing = client.patch("/api/v1/notifications/99999/read")
+    assert foreign.status_code == missing.status_code == 404
+    assert foreign.json() == missing.json()
+    assert foreign.json()["detail"]["code"] == "NOTIFICATION_NOT_FOUND"
+    assert foreign.headers["cache-control"] == "no-store"
+    with Session(db.get_bind()) as restarted:
+        assert restarted.get(Notification, foreign_id).read_at is None
+
+
 @pytest.mark.parametrize("query", [
     "limit=0", "limit=101", "limit=abc", "offset=-1", "offset=9223372036854775808",
 ])
@@ -99,8 +161,15 @@ def test_invalid_pagination_is_rejected(api, query):
     assert response.json()["detail"]["code"] == "VALIDATION_ERROR"
 
 
+@pytest.mark.parametrize("notification_id", ["0", "-1", "abc", "9223372036854775808"])
+def test_invalid_notification_ids_are_rejected(api, notification_id):
+    client, _ = api
+    response = client.patch(f"/api/v1/notifications/{notification_id}/read")
+    assert response.status_code == 422
+
+
 @pytest.mark.parametrize("method,path", [
-    ("get", "/api/v1/notifications"),
+    ("get", "/api/v1/notifications"), ("patch", "/api/v1/notifications/1/read"),
 ])
 def test_anonymous_access_is_rejected(api, method, path):
     from app.auth import get_current_account
@@ -114,7 +183,7 @@ def test_anonymous_access_is_rejected(api, method, path):
 
 
 @pytest.mark.parametrize("method,path", [
-    ("get", "/api/v1/notifications"),
+    ("get", "/api/v1/notifications"), ("patch", "/api/v1/notifications/1/read"),
 ])
 @pytest.mark.parametrize("backend_status,expected", [(401, 401), (503, 503)])
 def test_inactive_or_unverifiable_accounts_cannot_access(api, method, path, backend_status, expected):
@@ -129,3 +198,21 @@ def test_inactive_or_unverifiable_accounts_cannot_access(api, method, path, back
         app.dependency_overrides[get_backend_client] = lambda: backend
         response = getattr(client, method)(path, headers={"Authorization": "Bearer test-token"})
     assert response.status_code == expected
+
+
+def test_concurrent_mark_read_requests_preserve_one_timestamp(db):
+    from app.modules.notifications.service import mark_notification_read
+
+    notification_id = save(db)
+    barrier = Barrier(2)
+    engine = db.get_bind()
+
+    def read_once():
+        with Session(engine) as session:
+            barrier.wait(timeout=5)
+            return mark_notification_read(session, 7, notification_id).read_at
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: read_once(), range(2)))
+    assert results[0] is not None
+    assert results[0] == results[1]
