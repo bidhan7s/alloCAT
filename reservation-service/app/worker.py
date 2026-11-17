@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.modules.notifications.processing import run_booking_notification_pass, run_offer_notification_pass
+from app.modules.notifications.reminders import run_room_reminder_pass
 from app.modules.reservations.claim_delivery import run_claim_delivery_pass
 from app.modules.reservations.completion import complete_reservation, find_due_completions
 from app.modules.reservations.no_show import mark_no_show
@@ -111,6 +112,7 @@ def run_notification_pass(session_factory: SessionFactory) -> int:
     completed = 0
     for name, process in (
         ("Offer", run_offer_notification_pass),
+        ("Room reminder", run_room_reminder_pass),
         ("Booking", run_booking_notification_pass),
     ):
         try:

@@ -27,24 +27,28 @@ class WorkerTests(unittest.TestCase):
             worker.main()
         queue.assert_called_once()
 
-    def test_notification_pass_processes_offers_and_bookings(self):
+    def test_notification_pass_processes_offers_reminders_and_bookings(self):
         factory = Mock()
         with patch.object(worker, "run_offer_notification_pass", return_value=2) as offers, \
+                patch.object(worker, "run_room_reminder_pass", return_value=1) as reminders, \
                 patch.object(worker, "run_booking_notification_pass", return_value=3) as bookings:
-            self.assertEqual(worker.run_notification_pass(factory), 5)
+            self.assertEqual(worker.run_notification_pass(factory), 6)
         offers.assert_called_once_with(factory)
+        reminders.assert_called_once_with(factory)
         bookings.assert_called_once_with(factory)
 
     def test_one_failed_notification_type_does_not_prevent_the_other(self):
-        for failed in ("offers", "bookings"):
+        for failed in ("offers", "reminders", "bookings"):
             with self.subTest(failed=failed):
                 factory = Mock()
                 with patch.object(worker, "run_offer_notification_pass", return_value=1) as offers, \
+                        patch.object(worker, "run_room_reminder_pass", return_value=1) as reminders, \
                         patch.object(worker, "run_booking_notification_pass", return_value=1) as bookings:
-                    (offers if failed == "offers" else bookings).side_effect = RuntimeError("offline")
+                    {"offers": offers, "reminders": reminders, "bookings": bookings}[failed].side_effect = RuntimeError("offline")
                     with self.assertLogs("app.worker", level="ERROR"):
-                        self.assertEqual(worker.run_notification_pass(factory), 1)
+                        self.assertEqual(worker.run_notification_pass(factory), 2)
                 offers.assert_called_once_with(factory)
+                reminders.assert_called_once_with(factory)
                 bookings.assert_called_once_with(factory)
 
     def test_slow_offer_pass_does_not_block_polling_or_start_another_pass(self):

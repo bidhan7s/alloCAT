@@ -71,11 +71,13 @@ def test_worker_starts_processing_only_after_configuration_validation(monkeypatc
     offers = Mock()
     notifications = Mock(return_value=0)
     offer_notifications = Mock(return_value=0)
+    reminders = Mock(return_value=0)
     monkeypatch.setattr(worker, "get_settings", lambda: settings)
     monkeypatch.setattr(worker, "run_no_show_loop", loop)
     monkeypatch.setattr(worker, "run_queue_pass", offers)
     monkeypatch.setattr(worker, "run_booking_notification_pass", notifications)
     monkeypatch.setattr(worker, "run_offer_notification_pass", offer_notifications)
+    monkeypatch.setattr(worker, "run_room_reminder_pass", reminders)
     def run_loop(factory, *, process_offers, process_notifications):
         process_offers()
         process_notifications()
@@ -89,6 +91,7 @@ def test_worker_starts_processing_only_after_configuration_validation(monkeypatc
     assert offers.call_args.kwargs["cap_checker"] is worker.has_offer_capacity
     notifications.assert_called_once_with(worker.SessionLocal)
     offer_notifications.assert_called_once_with(worker.SessionLocal)
+    reminders.assert_called_once_with(worker.SessionLocal)
 
     loop.reset_mock()
     settings.waitlist_internal_token = None
