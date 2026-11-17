@@ -5,6 +5,7 @@ import { useAuth } from "../auth/context";
 import { checkInReservation, getPersonalReservations, type PersonalReservation, type ReservationCheckedIn } from "./api";
 import { canCheckInReservation } from "./eligibility";
 import { formatTimeRange } from "./format";
+import { CameraScanner } from "./CameraScanner";
 
 type Field = "reservationId" | "qrPayload";
 type Feedback = { result?: ReservationCheckedIn; error?: string; field?: Field; focus: boolean };
@@ -88,6 +89,26 @@ function CheckInForm({ selected }: { selected?: PersonalReservation }) {
     setFeedback(null);
   }
 
+  function qrError(value: string) {
+    if (!selected) return undefined;
+    if (/[\r\n]/.test(value)) {
+      return "This QR code contains a line break. Rescan it or enter the room code manually.";
+    }
+    const match = /^room:([1-9][0-9]{0,18})$/.exec(value);
+    const id = match?.[1];
+    if (!id || match[0] !== value || (id.length === 19 && id > "9223372036854775807")) {
+      return "This is not a valid room QR code. Scan a room QR code or enter its text, for example room:123.";
+    }
+    if (id !== selected.resourceId) return "This QR code identifies a different room. Scan or enter the QR text for your reserved room.";
+  }
+
+  function updateQrPayload(value: string) {
+    clearFeedback();
+    setQrPayload(value);
+    const error = qrError(value);
+    if (error) setFeedback({ error, field: "qrPayload", focus: false });
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting.current) return;
@@ -102,8 +123,10 @@ function CheckInForm({ selected }: { selected?: PersonalReservation }) {
       setFeedback({ error: "Enter a reservation ID from 1 to 9223372036854775807.", field: "reservationId", focus: true });
       return;
     }
-    if (!qrPayload || qrPayload.length > 24) {
-      setFeedback({ error: "Enter the room QR text (up to 24 characters).", field: "qrPayload", focus: true });
+    const error = (qrPayload ? qrError(qrPayload) : undefined)
+      ?? (!qrPayload || qrPayload.length > 24 ? "Enter the room QR text (up to 24 characters)." : undefined);
+    if (error) {
+      setFeedback({ error, field: "qrPayload", focus: true });
       return;
     }
     submitting.current = true;
@@ -175,13 +198,18 @@ function CheckInForm({ selected }: { selected?: PersonalReservation }) {
             value={reservationId} onChange={(event) => { clearFeedback(); setReservationId(event.target.value); }} />
           {fieldError === "reservationId" && <p id="check-in-field-error" className="field-error">{feedback?.error}</p>}
         </div>}
+        {selected && !pending && <CameraScanner onScan={(value) => {
+          if (!submitting.current) updateQrPayload(value);
+        }} />}
         <div>
-          <label htmlFor="check-in-qr">Simulated room QR</label>
+          <label htmlFor="check-in-qr">Room QR code</label>
           <input ref={qrInput} id="check-in-qr" type="text" required maxLength={24}
             aria-invalid={fieldError === "qrPayload" || undefined}
             aria-describedby={`check-in-qr-hint${fieldError === "qrPayload" ? " check-in-field-error" : ""}`}
-            value={qrPayload} onChange={(event) => { clearFeedback(); setQrPayload(event.target.value); }} />
-          <p id="check-in-qr-hint">Enter the scanned text, for example room:123.</p>
+            value={qrPayload} onChange={(event) => updateQrPayload(event.target.value)} />
+          <p id="check-in-qr-hint">
+            {selected ? "Scanning fills this field. You can also enter the code manually" : "Enter the room code manually"}, for example room:123. Press Check in to confirm.
+          </p>
           {fieldError === "qrPayload" && <p id="check-in-field-error" className="field-error">{feedback?.error}</p>}
         </div>
         <button type="submit" className="button primary-button aria-disabled:cursor-not-allowed aria-disabled:opacity-60" aria-disabled={pending}>
