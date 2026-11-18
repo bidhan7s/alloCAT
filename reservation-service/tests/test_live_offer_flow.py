@@ -43,7 +43,8 @@ def free_port():
 
 
 def wait_ready(process, origin):
-    deadline = time.monotonic() + 15
+    # Native Windows process startup can exceed 15 seconds under parallel suites.
+    deadline = time.monotonic() + 30
     with httpx.Client(trust_env=False, timeout=0.5) as client:
         while time.monotonic() < deadline:
             assert process.poll() is None, "Live API exited before readiness"
@@ -70,6 +71,7 @@ def live_flow(tmp_path):
         **os.environ, "PYTHONPATH": "", "PYTHONDONTWRITEBYTECODE": "1", "APP_ENV": "test",
         "BACKEND_INTERNAL_TOKEN": "backend-live-" + uuid4().hex,
         "WAITLIST_INTERNAL_TOKEN": "waitlist-live-" + uuid4().hex,
+        "RESERVATION_INTERNAL_TOKEN": "reservation-live-" + uuid4().hex,
         "JWT_SECRET": "live-jwt-" + uuid4().hex,
     }
     # The child APIs communicate only over loopback; don't inherit a host proxy.
@@ -89,11 +91,14 @@ def live_flow(tmp_path):
         waitlist_origin = f"http://127.0.0.1:{free_port()}"
         while waitlist_origin == backend_origin:
             waitlist_origin = f"http://127.0.0.1:{free_port()}"
+        reservation_origin = f"http://127.0.0.1:{free_port()}"
+        while reservation_origin in (backend_origin, waitlist_origin):
+            reservation_origin = f"http://127.0.0.1:{free_port()}"
         backend_env = {**env, "DATABASE_URL": shared_url, "CATALOG_AVAILABILITY_SOURCE": "backend"}
         waitlist_env = {**env, "WAITLIST_DATABASE_URL": shared_url, "WAITLIST_BACKEND_API_URL": backend_origin,
-                        "WAITLIST_APP_ENV": "test"}
+                        "WAITLIST_APP_ENV": "test", "WAITLIST_RESERVATION_API_URL": reservation_origin}
         reservation_env = {**env, "DATABASE_URL": reservation_url, "BACKEND_API_URL": backend_origin,
-                           "WAITLIST_API_URL": waitlist_origin}
+                           "WAITLIST_API_URL": waitlist_origin, "RESERVATION_CLAIMS_ENABLED": "true"}
         for cwd, configuration, child_env in (
             (ROOT, ROOT / "alembic.ini", backend_env),
             (ROOT / "waitlist", ROOT / "waitlist/alembic.ini", waitlist_env),
@@ -191,6 +196,12 @@ def live_flow(tmp_path):
             return code, log.read()
 
         state.run = run
+        state.reservation_origin = reservation_origin
+        state.reservation_env = reservation_env
+        state.start_reservation = lambda: launch(SERVICE, reservation_env, reservation_origin)
+        state.settings = Settings(_env_file=None, **{k.lower(): v for k, v in reservation_env.items()
+            if k in ("DATABASE_URL", "BACKEND_API_URL", "WAITLIST_API_URL", "BACKEND_INTERNAL_TOKEN",
+                     "WAITLIST_INTERNAL_TOKEN", "RESERVATION_INTERNAL_TOKEN")})
         state.restart_waitlist = lambda: launch(ROOT / "waitlist", waitlist_env, waitlist_origin)
         yield state
     finally:
