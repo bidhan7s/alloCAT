@@ -6,11 +6,13 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.claim_service import record_claim
 from app.errors import WaitlistRoute
 from app.internal_auth import require_reservation_service
 from app.internal_schemas import (
     QueueAcknowledgmentRequest,
     QueueAcknowledgmentResponse,
+    QueueClaimResponse,
     QueueSelectionRequest,
     QueueSelectionResponse,
 )
@@ -45,3 +47,13 @@ def acknowledge_offer(
         db, body.operation_id, int(body.entry_id), int(body.offer_id),
     )
     return QueueAcknowledgmentResponse.model_validate(result)
+
+
+@router.post("/claim", response_model=QueueClaimResponse)
+def claim_entry(
+    body: QueueAcknowledgmentRequest,
+    db: Annotated[Session, Depends(get_db)],
+) -> QueueClaimResponse:
+    return QueueClaimResponse.model_validate(record_claim(
+        db, body.operation_id, int(body.entry_id), int(body.offer_id),
+    ))

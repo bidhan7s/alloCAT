@@ -97,7 +97,7 @@ def assert_error(response, status, code):
     assert TOKEN not in response.text
 
 
-@pytest.mark.parametrize("path", [SELECT, ACKNOWLEDGE])
+@pytest.mark.parametrize("path", [SELECT, ACKNOWLEDGE, "/api/v1/internal/waitlists/claim"])
 @pytest.mark.parametrize("authorization", [
     None, "Service incorrect-credential", "Bearer student-token", f"Bearer {TOKEN}",
     f"Service {BACKEND_TOKEN}", "Service", f"Service  {TOKEN}", f"Service {TOKEN} extra",
@@ -227,7 +227,8 @@ def test_public_leave_before_acknowledgment_returns_repeatable_http_conflicts(ap
     assert snapshot(api) == before
 
 
-def test_public_leave_after_acknowledgment_does_not_get_undone_by_retry(api):
+def test_public_leave_after_acknowledgment_does_not_get_undone_by_retry(api, monkeypatch):
+    monkeypatch.setattr("app.router.request_offer_leave", lambda *_: "LEAVE_RECORDED")
     client = api["client"]
     assert client.post(SELECT, json=api["select"], headers=HEADERS).status_code == 200
     first = client.post(ACKNOWLEDGE, json=acknowledgment(api), headers=HEADERS)
@@ -243,12 +244,32 @@ def test_public_leave_after_acknowledgment_does_not_get_undone_by_retry(api):
         assert session.get(WaitlistEntry, 1).status == "CANCELLED"
 
 
+def test_claim_endpoint_replays_without_changing_original_acknowledgment(api):
+    client = api["client"]
+    assert client.post(SELECT, json=api["select"], headers=HEADERS).status_code == 200
+    original = client.post(ACKNOWLEDGE, json=acknowledgment(api), headers=HEADERS).json()
+    path = "/api/v1/internal/waitlists/claim"
+    first = client.post(path, json=acknowledgment(api), headers=HEADERS)
+    assert first.status_code == 200, first.text
+    assert first.json() == {**acknowledgment(api), "status": "CLAIMED"}
+    before = snapshot(api)
+    repeated = client.post(path, json=acknowledgment(api), headers=HEADERS)
+    assert repeated.status_code == 200 and repeated.json() == first.json()
+    assert snapshot(api) == before
+    assert client.post(ACKNOWLEDGE, json=acknowledgment(api), headers=HEADERS).json() == original
+    assert first.headers["Cache-Control"] == "no-store"
+
+
 @pytest.mark.parametrize("path,changes", [
     (SELECT, {"resourceId": 11}), (SELECT, {"resourceId": "01"}),
     (SELECT, {"excludedEntryIds": [1]}), (SELECT, {"desiredStart": "2030-01-06T14:00:00"}),
     (SELECT, {"operationId": "invalid"}), (SELECT, {"token": TOKEN}),
     (ACKNOWLEDGE, {"entryId": 1}), (ACKNOWLEDGE, {"offerId": "0"}),
     (ACKNOWLEDGE, {"offerId": "9223372036854775808"}), (ACKNOWLEDGE, {"token": TOKEN}),
+    ("/api/v1/internal/waitlists/claim", {"entryId": 1}),
+    ("/api/v1/internal/waitlists/claim", {"operationId": "invalid"}),
+    ("/api/v1/internal/waitlists/claim", {"offerId": "9223372036854775808"}),
+    ("/api/v1/internal/waitlists/claim", {"extra": "invalid"}),
 ])
 def test_invalid_http_payloads_are_redacted_without_database_changes(api, path, changes):
     before = snapshot(api)
