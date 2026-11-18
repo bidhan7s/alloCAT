@@ -21,11 +21,11 @@ def synchronize_handler(monkeypatch, name):
     real_handler = getattr(router, name)
     barrier = Barrier(2)
 
-    def synchronized(session, *args):
+    def synchronized(session, *args, **kwargs):
         # Acquire separate connections and finish both validations before racing.
         session.execute(text("SET LOCAL lock_timeout = '5s'"))
         barrier.wait(timeout=10)
-        return real_handler(session, *args)
+        return real_handler(session, *args, **kwargs)
 
     monkeypatch.setattr(router, name, synchronized)
 

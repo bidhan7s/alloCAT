@@ -153,7 +153,7 @@ def test_invalid_join_preserves_existing_history(
 
 
 def test_api_positions_use_exact_queues_timestamp_and_id(
-    persisted_api, database,  # noqa: F811
+    persisted_api, database, monkeypatch,  # noqa: F811
 ):
     state = persisted_api
     start = datetime.fromisoformat(state["body"]["desiredStart"])
@@ -169,7 +169,7 @@ def test_api_positions_use_exact_queues_timestamp_and_id(
 
     rows = [
         entry(201, joined=joined_at + timedelta(seconds=1)),
-        entry(202, status="OFFERED", joined=joined_at + timedelta(seconds=3)),
+        entry(202, joined=joined_at + timedelta(seconds=3)),
         entry(17, joined=joined_at + timedelta(seconds=3)),
         entry(203, status="CANCELLED"),
         entry(204, status="CLAIMED"),
@@ -183,6 +183,12 @@ def test_api_positions_use_exact_queues_timestamp_and_id(
         session.flush()
         ids = [str(row.id) for row in rows]
         session.commit()
+        from uuid import uuid4
+        from app.internal_service import acknowledge_queue_offer, select_queue_entry
+        operation_id = uuid4()
+        select_queue_entry(session, operation_id, 11, start, end, excluded_entry_ids=(int(ids[0]),))
+        acknowledge_queue_offer(session, operation_id, int(ids[1]), 73)
+    monkeypatch.setattr("app.router.request_offer_leave", lambda *_: "LEAVE_RECORDED")
 
     client = state["client"]
     response = client.get(PATH, headers=HEADERS)
