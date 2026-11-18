@@ -1,6 +1,7 @@
 """Waitlist-only transactions; joining never claims resource capacity."""
 
 from datetime import UTC
+from collections.abc import Callable
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -11,6 +12,8 @@ from app.models import WaitlistEntry
 from app.models.waitlist_entry import ACTIVE_WAITLIST_STATUSES
 from app.repository import personal_entries_with_positions
 from app.schemas import PersonalWaitlist, WaitlistItem, WaitlistJoin
+from app.offer_binding import OfferBinding, offered_binding
+from app.offer_client import leave_unavailable
 
 
 def entry_item(entry: WaitlistEntry, position: int | None) -> WaitlistItem:
@@ -57,7 +60,10 @@ def join_waitlist(session: Session, user_id: int, data: WaitlistJoin) -> Waitlis
         raise
 
 
-def leave_waitlist(session: Session, user_id: int, entry_id: int) -> WaitlistItem:
+def leave_waitlist(
+    session: Session, user_id: int, entry_id: int, *,
+    decide_offer_leave: Callable[[OfferBinding], str] | None = None,
+) -> WaitlistItem:
     try:
         entry = session.scalar(
             select(WaitlistEntry)
@@ -69,6 +75,33 @@ def leave_waitlist(session: Session, user_id: int, entry_id: int) -> WaitlistIte
             raise waitlist_error(404, "WAITLIST_ENTRY_NOT_FOUND", "That entry could not be found.")
         if entry.status not in (*ACTIVE_WAITLIST_STATUSES, "CANCELLED"):
             raise waitlist_error(409, "WAITLIST_ENTRY_NOT_ACTIVE", "This entry is no longer active.")
+        if entry.status == "OFFERED":
+            binding = offered_binding(session, entry)
+            # Never hold a Waitlist transaction or row lock across HTTP.
+            session.rollback()
+            if decide_offer_leave is None:
+                raise leave_unavailable()
+            outcome = decide_offer_leave(binding)
+            if outcome not in ("LEAVE_RECORDED", "CLOSED", "CLAIMED"):
+                raise leave_unavailable()
+            entry = session.scalar(
+                select(WaitlistEntry)
+                .where(WaitlistEntry.id == entry_id, WaitlistEntry.user_id == user_id)
+                .with_for_update().execution_options(populate_existing=True)
+            )
+            if entry is None or offered_binding(session, entry) != binding:
+                raise waitlist_error(409, "OPERATION_CONFLICT", "The offer binding has changed.")
+            if entry.status == "OFFERED" and outcome == "CLAIMED":
+                entry.status = "CLAIMED"
+                session.commit()
+                # This domain rejection must not roll back the committed repair.
+                raise waitlist_error(
+                    409, "WAITLIST_ENTRY_NOT_ACTIVE", "This offer has already been claimed.",
+                )
+            if entry.status not in ("OFFERED", "CANCELLED"):
+                raise waitlist_error(409, "WAITLIST_ENTRY_NOT_ACTIVE", "This entry is no longer active.")
+            if outcome == "CLAIMED":
+                raise waitlist_error(409, "WAITLIST_ENTRY_NOT_ACTIVE", "This entry is no longer active.")
         if entry.status != "CANCELLED":
             entry.status = "CANCELLED"
         result = entry_item(entry, None)
