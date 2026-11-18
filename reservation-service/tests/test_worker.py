@@ -11,6 +11,9 @@ class StopLoop(Exception):
 
 
 class WorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.completions = self.enterContext(patch.object(worker, "run_completion_pass"))
+
     def test_failed_delivery_scan_does_not_skip_queue_selection(self):
         from sqlalchemy.exc import OperationalError
 
@@ -58,6 +61,18 @@ class WorkerTests(unittest.TestCase):
                         Mock(), process_offers=offers, wait=Mock(side_effect=StopLoop),
                     )
         offers.assert_called_once_with()
+        self.completions.assert_called_once()
+
+    def test_completion_failure_does_not_skip_offers_or_next_poll(self):
+        offers = Mock()
+        self.completions.side_effect = RuntimeError("interrupted")
+        with patch.object(worker, "run_no_show_pass") as no_shows, \
+                self.assertLogs("app.worker", level="ERROR"), self.assertRaises(StopLoop):
+            worker.run_no_show_loop(
+                Mock(), process_offers=offers, wait=Mock(side_effect=[None, StopLoop]),
+            )
+        self.assertEqual(no_shows.call_count, 2)
+        self.assertEqual(offers.call_count, 2)
 
     def test_offer_failure_does_not_stop_no_show_polling(self):
         with patch.object(worker, "run_no_show_pass") as no_shows:

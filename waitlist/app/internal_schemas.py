@@ -63,3 +63,26 @@ class QueueAcknowledgmentRequest(_InternalModel):
 
 class QueueAcknowledgmentResponse(QueueAcknowledgmentRequest):
     status: Literal["OFFERED"]
+
+
+class QueueClaimResponse(QueueAcknowledgmentRequest):
+    status: Literal["CLAIMED"]
+
+
+class OfferLeaveResponse(QueueAcknowledgmentRequest):
+    outcome: Literal["LEAVE_RECORDED", "CLAIMED", "CLOSED"]
+
+
+OfferClosureOutcome = Literal["DECLINED", "EXPIRED", "LEFT", "INVALIDATED"]
+
+
+class OfferClosureRequest(QueueAcknowledgmentRequest):
+    outcome: OfferClosureOutcome
+
+
+class OfferClosureResponse(OfferClosureRequest):
+    status: Literal["CANCELLED", "OFFER_EXPIRED"]
+
+
+class OfferStateResponse(QueueAcknowledgmentRequest):
+    status: Literal["OFFERED", "CLAIMED", "CANCELLED", "OFFER_EXPIRED"]

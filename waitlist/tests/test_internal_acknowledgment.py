@@ -76,7 +76,7 @@ def test_successful_retry_after_leave_does_not_restore_the_entry(operations):
     select_candidate(operations, operation_id=operation_id)
     original = acknowledge(operations, operation_id, first_id)
     with Session(operations) as session:
-        leave_waitlist(session, 1, first_id)
+        leave_waitlist(session, 1, first_id, decide_offer_leave=lambda _: "LEAVE_RECORDED")
     before = stored_entries(operations)
 
     assert acknowledge(operations, operation_id, first_id) == original
@@ -264,7 +264,7 @@ def test_concurrent_leave_and_acknowledgment_never_restore_cancelled_entry(opera
         with Session(operations) as session:
             session.execute(text("SET LOCAL lock_timeout = '5s'"))
             if action == "leave":
-                leave_waitlist(session, 1, first_id)
+                leave_waitlist(session, 1, first_id, decide_offer_leave=lambda _: "LEAVE_RECORDED")
                 return None
             try:
                 acknowledge_queue_offer(session, operation_id, first_id, 73)

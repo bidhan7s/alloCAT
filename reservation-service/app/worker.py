@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.modules.reservations.claim_delivery import run_claim_delivery_pass
+from app.modules.reservations.completion import complete_reservation, find_due_completions
 from app.modules.reservations.no_show import mark_no_show
 from app.modules.reservations.offer_eligibility import has_offer_capacity
 from app.modules.reservations.overdue import find_overdue_checkins
@@ -67,6 +68,11 @@ def run_no_show_loop(
                 "No-show pass failed; retrying on the next poll"
             )
 
+        try:
+            run_completion_pass(clock(), session_factory)
+        except Exception:
+            logger.exception("Completion pass failed; retrying on the next poll")
+
         if process_offers is not None:
             try:
                 process_offers()
@@ -75,6 +81,21 @@ def run_no_show_loop(
 
         elapsed_seconds = monotonic_clock() - pass_started_at
         wait(max(0.0, interval_seconds - elapsed_seconds))
+
+
+def run_completion_pass(as_of: datetime, session_factory: SessionFactory) -> int:
+    """Process each ended booking in its own retryable local transaction."""
+    with session_factory() as session:
+        reservation_ids = find_due_completions(session, as_of)
+    changed = 0
+    for reservation_id in reservation_ids:
+        try:
+            with session_factory() as session:
+                if complete_reservation(session, reservation_id, as_of):
+                    changed += 1
+        except Exception:
+            logger.exception("Failed to complete reservation %s", reservation_id)
+    return changed
 
 
 def main() -> None:

@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select, text
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.main import app
+from app.internal_service import acknowledge_queue_offer, select_queue_entry
 from app.models import WaitlistEntry
 from app.schemas import WaitlistJoin
 from app.service import join_waitlist, leave_waitlist, list_personal
@@ -21,7 +23,7 @@ from test_storage import storage_database  # noqa: F401 (isolated migrated schem
 def database(storage_database):  # noqa: F811 (pytest fixture dependency)
     engine, _ = storage_database
     with engine.begin() as connection:
-        connection.execute(text("TRUNCATE waitlist_entries RESTART IDENTITY"))
+        connection.execute(text("TRUNCATE waitlist_operations, waitlist_entries RESTART IDENTITY"))
     return engine
 
 
@@ -90,7 +92,7 @@ def test_positions_include_offered_and_use_exact_interval_and_id_ties(database):
             WaitlistEntry(user_id=user, resource_id=resource, desired_start=start,
                           desired_end=request.desired_end, status=status, created_at=created)
             for user, resource, start, status in [
-                (1, 11, request.desired_start, "OFFERED"),
+                (1, 11, request.desired_start, "WAITING"),
                 (2, 11, request.desired_start, "CANCELLED"),
                 (3, 11, request.desired_start, "WAITING"),
                 (4, 11, request.desired_start + timedelta(minutes=15), "WAITING"),
@@ -98,12 +100,17 @@ def test_positions_include_offered_and_use_exact_interval_and_id_ties(database):
             ]
         ])
         session.commit()
+        operation_id = uuid4()
+        selected = select_queue_entry(session, operation_id, 11,
+                                      request.desired_start, request.desired_end)
+        acknowledge_queue_offer(session, operation_id, int(selected["entry"]["id"]), 73)
         assert list_personal(session, 3).items[0].position == 2
         assert list_personal(session, 4).items[0].position == 1
         assert list_personal(session, 5).items[0].position == 1
         assert list_personal(session, 2).items == []
         original = list_personal(session, 1).items[0]
-        cancelled = leave_waitlist(session, 1, int(original.id))
+        cancelled = leave_waitlist(session, 1, int(original.id),
+                                   decide_offer_leave=lambda _: "LEAVE_RECORDED")
         assert cancelled.status == "CANCELLED"
         assert list_personal(session, 3).items[0].position == 1
 

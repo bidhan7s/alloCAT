@@ -4,6 +4,11 @@ The Reservation service checks accounts and resources through the existing backe
 APIs. It owns reservation, allocation, and check-in storage; it does not read the
 backend's user or resource tables. No JWT signing secret is needed here.
 
+The existing worker also completes checked-in rooms and scheduled equipment
+bookings at their end time, preserving history and releasing allocations in one
+transaction. See [SCRUM-100 completion and Waitlist coordination](../specs/scrum-100-scheduled-completion-and-waitlist-claims.md)
+for state rules, the matching Waitlist leave credential, and verification.
+
 ## Request flow
 
 1. `auth.py` reads the incoming bearer token.

@@ -15,6 +15,7 @@ from app.errors import WaitlistRoute, waitlist_error
 from app.schemas import MAX_ID, PersonalWaitlist, WaitlistItem, WaitlistJoin
 from app.service import join_waitlist, leave_waitlist, list_personal
 from app.service_clients import check_resource, check_unavailable, fetch_booking_rules
+from app.offer_client import request_offer_leave
 
 router = APIRouter(prefix="/api/v1/waitlists", tags=["waitlists"], route_class=WaitlistRoute)
 
@@ -78,5 +79,10 @@ def leave(
     entry_id: Annotated[int, Path(gt=0, le=MAX_ID)],
     student: Annotated[CurrentStudent, Depends(get_current_student)],
     db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> WaitlistItem:
-    return leave_waitlist(db, int(student.id), entry_id)
+    def decide(binding):
+        with httpx.Client(trust_env=False) as client:
+            return request_offer_leave(binding, client, settings)
+
+    return leave_waitlist(db, int(student.id), entry_id, decide_offer_leave=decide)
