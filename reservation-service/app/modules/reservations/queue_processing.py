@@ -130,7 +130,18 @@ def _prepare(operation_id: int, session_factory: SessionFactory, clock: Clock) -
         if any(a.reconciliation_status == "REQUIRED" for a in attempts):
             return None
         attempt = attempts[-1] if attempts else None
-        if attempt is None or attempt.status in ("SKIPPED", "CONFLICT"):
+        continuation = False
+        if (operation.status == "PROCESSING" and attempt is not None
+                and attempt.status == "ACKNOWLEDGED" and attempt.reconciliation_status == "DONE"):
+            previous_offer = _offer(db, attempt)
+            continuation = (previous_offer is not None and previous_offer.ready_at is not None
+                            and previous_offer.closed_at is not None
+                            and previous_offer.status in ("DECLINED", "EXPIRED", "INVALIDATED"))
+            if continuation:
+                # Confirm protection before preparing another recipient. The old
+                # acknowledged attempt and terminal offer remain immutable history.
+                _hold(db, operation, None)
+        if attempt is None or attempt.status in ("SKIPPED", "CONFLICT") or continuation:
             excluded = sorted({a.selected_entry_id for a in attempts if a.selected_entry_id is not None})
             attempt = QueueSelectionAttempt(
                 operation_id=uuid4(), queue_processing_id=operation.id,
@@ -321,12 +332,10 @@ def process_queue_operation(
             _conflict(work, "OPERATION_CONFLICT", session_factory, clock)
 
 
-def run_queue_pass(
-    session_factory: SessionFactory, client: httpx.Client, settings: Settings,
-    *, cap_checker: CapChecker, clock: Clock = utc_now,
-) -> None:
-    if not callable(cap_checker):
-        raise RuntimeError("An explicit offer capacity checker is required")
+def run_queue_cleanup_pass(
+    session_factory: SessionFactory, *, clock: Clock = utc_now,
+) -> list[int]:
+    """Release unusable processing protection without any remote dependency."""
     with session_factory() as db:
         ids = list(db.scalars(select(QueueProcessingOperation.id).where(
             QueueProcessingOperation.status.in_(("PROCESSING", "AWAITING_ACK")),
@@ -337,6 +346,16 @@ def run_queue_pass(
             cleanup_operation(operation_id, session_factory, clock)
         except Exception:
             logger.error("Queue cleanup failed for operation %s; retrying next pass", operation_id)
+    return ids
+
+
+def run_queue_pass(
+    session_factory: SessionFactory, client: httpx.Client, settings: Settings,
+    *, cap_checker: CapChecker, clock: Clock = utc_now,
+) -> None:
+    if not callable(cap_checker):
+        raise RuntimeError("An explicit offer capacity checker is required")
+    ids = run_queue_cleanup_pass(session_factory, clock=clock)
     for operation_id in ids:
         try:
             process_queue_operation(operation_id, session_factory, client, settings,

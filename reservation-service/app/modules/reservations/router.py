@@ -29,6 +29,8 @@ from app.modules.reservations.dependencies import (
 )
 from app.modules.reservations.errors import ReservationContractRoute, reservation_error
 from app.modules.reservations.offer_claims import ClaimCoordinationCheck, claim_offer
+from app.modules.reservations.offer_decline_schemas import OfferDeclined
+from app.modules.reservations.offer_declines import decline_offer
 from app.modules.reservations.qr import generate_room_qr_svg
 from app.modules.reservations.schemas import (
     MAX_RESOURCE_ID,
@@ -147,6 +149,16 @@ def claim(
         db, context.user_id, offer_id, get_resource=context.get_resource,
         check_coordination=check_coordination,
     )
+
+
+@reservations_router.post("/offers/{offer_id}/decline", response_model=OfferDeclined)
+def decline(
+    offer_id: Annotated[int, Path(gt=0, le=9223372036854775807)],
+    context: Annotated[CancellationContext, Depends(get_cancellation_context)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, str]:
+    """Decline an owned offer or replay its saved decline."""
+    return decline_offer(db, context.user_id, offer_id)
 
 
 @reservations_router.post(

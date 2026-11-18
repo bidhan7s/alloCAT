@@ -13,6 +13,65 @@ class StopLoop(Exception):
 class WorkerTests(unittest.TestCase):
     def setUp(self):
         self.completions = self.enterContext(patch.object(worker, "run_completion_pass"))
+        # main() wiring tests do not connect to a real database.
+        patcher = patch.object(worker, "run_queue_cleanup_pass")
+        self.queue_cleanup = patcher.start()
+        self.addCleanup(patcher.stop)
+        delivery_patcher = patch.object(worker, "run_terminal_delivery_pass")
+        self.terminal_delivery = delivery_patcher.start()
+        self.addCleanup(delivery_patcher.stop)
+
+    def test_cleanup_failure_does_not_skip_remote_work(self):
+        from sqlalchemy.exc import OperationalError
+
+        def poll(factory, *, process_offers):
+            process_offers()
+        with patch.object(worker, "get_settings", return_value=Mock()), \
+                patch.object(worker, "run_offer_cleanup_pass", side_effect=OperationalError("", {}, Exception())), \
+                patch.object(worker, "run_claim_delivery_pass"), \
+                patch.object(worker, "run_queue_pass") as queue, \
+                patch.object(worker, "run_no_show_loop", side_effect=poll):
+            with self.assertLogs("app.worker", level="ERROR"):
+                worker.main()
+        queue.assert_called_once()
+
+    def test_terminal_scan_failure_does_not_skip_queue_work(self):
+        from sqlalchemy.exc import OperationalError
+
+        self.terminal_delivery.side_effect = OperationalError("", {}, Exception())
+        def poll(factory, *, process_offers):
+            process_offers()
+        with patch.object(worker, "get_settings", return_value=Mock()), \
+                patch.object(worker, "run_offer_cleanup_pass"), \
+                patch.object(worker, "run_claim_delivery_pass"), \
+                patch.object(worker, "run_queue_pass") as queue, \
+                patch.object(worker, "run_no_show_loop", side_effect=poll):
+            with self.assertLogs("app.worker", level="ERROR"):
+                worker.main()
+        queue.assert_called_once()
+
+    def test_slow_terminal_delivery_does_not_block_local_cleanup(self):
+        entered, release = Event(), Event()
+        def slow_delivery(*args):
+            entered.set()
+            assert release.wait(timeout=5)
+        self.terminal_delivery.side_effect = slow_delivery
+        def poll(factory, *, process_offers):
+            try:
+                process_offers()
+                self.assertTrue(entered.wait(timeout=3))
+                process_offers()
+                self.assertEqual(self.terminal_delivery.call_count, 1)
+                self.assertEqual(self.queue_cleanup.call_count, 2)
+                self.assertEqual(cleanup.call_count, 2)
+            finally:
+                release.set()
+        with patch.object(worker, "get_settings", return_value=Mock()), \
+                patch.object(worker, "run_offer_cleanup_pass") as cleanup, \
+                patch.object(worker, "run_claim_delivery_pass"), \
+                patch.object(worker, "run_queue_pass"), \
+                patch.object(worker, "run_no_show_loop", side_effect=poll):
+            worker.main()
 
     def test_failed_delivery_scan_does_not_skip_queue_selection(self):
         from sqlalchemy.exc import OperationalError
@@ -21,6 +80,7 @@ class WorkerTests(unittest.TestCase):
         def poll(factory, *, process_offers, process_notifications):
             process_offers()
         with patch.object(worker, "get_settings", return_value=settings), \
+                patch.object(worker, "run_offer_cleanup_pass"), \
                 patch.object(worker, "run_claim_delivery_pass", side_effect=OperationalError("", {}, Exception())), \
                 patch.object(worker, "run_queue_pass") as queue, \
                 patch.object(worker, "run_no_show_loop", side_effect=poll):
@@ -71,10 +131,13 @@ class WorkerTests(unittest.TestCase):
                 release.set()
 
         with patch.object(worker, "get_settings", return_value=settings), \
+                patch.object(worker, "run_offer_cleanup_pass") as cleanup, \
                 patch.object(worker, "run_queue_pass", side_effect=slow_offer) as offers, \
                 patch.object(worker, "run_claim_delivery_pass"), \
                 patch.object(worker, "run_no_show_loop", side_effect=poll):
             worker.main()
+        self.assertEqual(cleanup.call_count, 2)
+        self.assertEqual(self.queue_cleanup.call_count, 2)
 
     def test_slow_notification_pass_does_not_block_offer_scheduling_or_overlap(self):
         entered, release = Event(), Event()

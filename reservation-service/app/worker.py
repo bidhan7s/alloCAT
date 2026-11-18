@@ -17,9 +17,11 @@ from app.modules.notifications.reminders import run_room_reminder_pass
 from app.modules.reservations.claim_delivery import run_claim_delivery_pass
 from app.modules.reservations.completion import complete_reservation, find_due_completions
 from app.modules.reservations.no_show import mark_no_show
+from app.modules.reservations.offer_cleanup import run_offer_cleanup_pass
 from app.modules.reservations.offer_eligibility import has_offer_capacity
 from app.modules.reservations.overdue import find_overdue_checkins
-from app.modules.reservations.queue_processing import run_queue_pass
+from app.modules.reservations.queue_processing import run_queue_cleanup_pass, run_queue_pass
+from app.modules.reservations.terminal_delivery import run_terminal_delivery_pass
 
 SessionFactory = Callable[[], Session]
 logger = logging.getLogger(__name__)
@@ -137,10 +139,23 @@ def main() -> None:
                     run_claim_delivery_pass(SessionLocal, client, settings)
                 except SQLAlchemyError as exc:
                     logger.error("Claim delivery scan failed (%s); retrying next pass", type(exc).__name__)
+                try:
+                    run_terminal_delivery_pass(SessionLocal, client, settings)
+                except SQLAlchemyError as exc:
+                    logger.error("Terminal delivery scan failed (%s); retrying next pass", type(exc).__name__)
                 run_queue_pass(SessionLocal, client, settings, cap_checker=has_offer_capacity)
 
             def schedule_offers() -> None:
                 nonlocal offer_pass
+                # Local cleanup still runs while a prior HTTP pass is in flight.
+                try:
+                    run_offer_cleanup_pass(SessionLocal)
+                except SQLAlchemyError as exc:
+                    logger.error("Offer cleanup scan failed (%s); retrying next poll", type(exc).__name__)
+                try:
+                    run_queue_cleanup_pass(SessionLocal)
+                except SQLAlchemyError as exc:
+                    logger.error("Queue cleanup scan failed (%s); retrying next poll", type(exc).__name__)
                 if offer_pass is not None:
                     if not offer_pass.done():
                         return
