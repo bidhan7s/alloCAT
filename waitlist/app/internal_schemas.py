@@ -63,3 +63,11 @@ class QueueAcknowledgmentRequest(_InternalModel):
 
 class QueueAcknowledgmentResponse(QueueAcknowledgmentRequest):
     status: Literal["OFFERED"]
+
+
+class QueueClaimResponse(QueueAcknowledgmentRequest):
+    status: Literal["CLAIMED"]
+
+
+class OfferLeaveResponse(QueueAcknowledgmentRequest):
+    outcome: Literal["LEAVE_RECORDED", "CLAIMED", "CLOSED"]
