@@ -60,3 +60,32 @@ def test_settings_reject_invalid_reservation_origin(origin):
 def test_settings_reject_invalid_reservation_timeout(timeout):
     with pytest.raises(ValidationError):
         Settings(_env_file=None, reservation_timeout_seconds=timeout)
+
+
+@pytest.mark.parametrize("value", ["short", " ", "a" * 129, "a" * 32 + "!"])
+def test_leave_credential_is_validated_and_redacted(value):
+    with pytest.raises(ValidationError) as error:
+        Settings(_env_file=None, reservation_internal_token=value)
+    assert "input_value" not in str(error.value)
+    if value.strip():
+        assert value not in str(error.value)
+
+
+def test_leave_credential_uses_the_receivers_environment_name(monkeypatch):
+    token = "reservation-config-test-" + "r" * 32
+    monkeypatch.setenv("RESERVATION_INTERNAL_TOKEN", token)
+    settings = Settings(_env_file=None)
+    assert settings.reservation_internal_token.get_secret_value() == token
+    assert token not in repr(settings)
+
+
+def test_leave_and_queue_credentials_cannot_be_reused():
+    token = "shared-credential-" + "s" * 32
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, internal_token=token, reservation_internal_token=token)
+
+
+@pytest.mark.parametrize("origin", ["http://user:password@reservation:8002", "http://user@reservation:8002"])
+def test_leave_origin_cannot_contain_credentials(origin):
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, reservation_api_url=origin)

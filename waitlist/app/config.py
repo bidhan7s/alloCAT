@@ -1,7 +1,9 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import AnyHttpUrl, Field, SecretStr, TypeAdapter, ValidationError, field_validator
+from pydantic import (
+    AnyHttpUrl, Field, SecretStr, TypeAdapter, ValidationError, field_validator, model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.engine import make_url
@@ -15,6 +17,9 @@ class Settings(BaseSettings):
     reservation_api_url: str = "http://localhost:8002"
     reservation_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
     internal_token: SecretStr | None = None
+    reservation_internal_token: SecretStr | None = Field(
+        default=None, validation_alias="RESERVATION_INTERNAL_TOKEN",
+    )
 
     model_config = SettingsConfigDict(
         env_prefix="WAITLIST_",
@@ -22,9 +27,10 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         hide_input_in_errors=True,
+        populate_by_name=True,
     )
 
-    @field_validator("internal_token", mode="before")
+    @field_validator("internal_token", "reservation_internal_token", mode="before")
     @classmethod
     def validate_internal_token(cls, value: object) -> object:
         if value is None or value == "":
@@ -36,6 +42,14 @@ class Settings(BaseSettings):
         ):
             raise ValueError("must contain 32–128 URL-safe random characters")
         return value
+
+    @model_validator(mode="after")
+    def distinct_credentials(self) -> "Settings":
+        if (self.internal_token is not None and self.reservation_internal_token is not None
+                and self.internal_token.get_secret_value()
+                == self.reservation_internal_token.get_secret_value()):
+            raise ValueError("Internal service credentials must be distinct")
+        return self
 
     @field_validator("database_url")
     @classmethod
@@ -57,7 +71,8 @@ class Settings(BaseSettings):
             url = TypeAdapter(AnyHttpUrl).validate_python(value)
         except ValidationError as exc:
             raise ValueError("must be an absolute HTTP or HTTPS URL") from exc
-        if url.path not in {"", "/"} or url.query or url.fragment:
+        if (url.path not in {"", "/"} or url.query or url.fragment
+                or url.username or url.password):
             raise ValueError("must be a backend origin without a path, query, or fragment")
         return str(url).rstrip("/")
 
