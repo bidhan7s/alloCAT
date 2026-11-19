@@ -40,17 +40,19 @@ function NotificationsContent() {
       <p>Your booking confirmations, offers, and room check-in reminders.</p>
     </header>
     <p role="status" className="mb-4 text-sm text-on-surface/70">
-      {query.isFetching ? "Loading notifications..." : ""}
+      {query.isFetching ? query.data ? "Updating notifications..." : "Loading notifications..." : ""}
     </p>
     {query.isError && <div role="alert" className="mb-6 rounded-md border border-error bg-error-container p-4 text-primary">
-      <p>We couldn't load your notifications. Please try again.</p>
+      <p>{query.data
+        ? "We couldn't refresh your notifications. These updates may be out of date."
+        : "We couldn't load your notifications. Please try again."}</p>
       <button type="button" className="button secondary-button mt-4" disabled={query.isFetching} onClick={() => void query.refetch()}>Retry</button>
     </div>}
     {query.isSuccess && query.data.items.length === 0 && <div className="empty-state">
       <h2>{offset === 0 ? "No notifications yet." : "No more notifications."}</h2>
       <p className="mt-2">New booking updates will appear here.</p>
     </div>}
-    {query.isSuccess && query.data.items.length > 0 && <>
+    {query.data && query.data.items.length > 0 && <>
       <p className="mb-4 text-sm text-on-surface/70">Newest first. Times are in your local timezone.</p>
       <ul className="space-y-4" aria-label="Your notifications">
         {query.data.items.map(item => <li key={item.id}>
