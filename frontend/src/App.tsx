@@ -4,6 +4,7 @@ import { AppShell } from "./components/AppShell";
 import { AuthForm } from "./features/auth/AuthForm";
 import { useAuth } from "./features/auth/context";
 import { RequireAccess } from "./features/auth/RequireAccess";
+import { NotificationsPage } from "./features/notifications/NotificationsPage";
 import { MyReservationsPage } from "./features/reservations/MyReservationsPage";
 import { CheckInPage } from "./features/reservations/CheckInPage";
 import { ReservationPage } from "./features/reservations/ReservationPage";
@@ -30,6 +31,7 @@ export default function App() {
         </Route>
         <Route element={<RequireAccess roles={["student", "administrator"]} />}>
           <Route path="/my-reservations" element={<MyReservationsPage />} />
+          <Route path="/notifications" element={<NotificationsPage />} />
         </Route>
         <Route element={<RequireAccess roles={["student"]} />}>
           <Route path="/my-waitlists" element={<MyWaitlistsPage />} />

@@ -27,6 +27,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             { to: "/resources", label: "Catalog" },
             { to: "/check-in", label: "Check in" },
             { to: "/my-reservations", label: "My Reservations", roles: ["student", "administrator"] },
+            { to: "/notifications", label: "Notifications", roles: ["student", "administrator"] },
             { to: "/my-waitlists", label: "My Waitlists", roles: ["student"] },
             { to: "/admin/resources", label: "Manage resources", roles: ["administrator"] },
           ]} />

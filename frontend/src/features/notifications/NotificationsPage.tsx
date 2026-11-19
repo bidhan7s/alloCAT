@@ -1,0 +1,75 @@
+import { useEffect, useState } from "react";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+
+import { useAuth } from "../auth/context";
+import { formatTimeRange } from "../reservations/format";
+import { getNotifications, type NotificationItem } from "./api";
+
+const titles: Record<NotificationItem["eventType"], string> = {
+  BOOKING_CONFIRMED: "Booking confirmed",
+  OFFER_READY: "Offer ready",
+  ROOM_CHECKIN_REMINDER: "Room check-in reminder",
+};
+
+export function NotificationsPage() {
+  const { user, status } = useAuth();
+  return user && status === "authenticated" ? <NotificationsSession key={user.id} /> : null;
+}
+
+function NotificationsSession() {
+  const [client] = useState(() => new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 0 } },
+  }));
+  useEffect(() => () => client.clear(), [client]);
+  return <QueryClientProvider client={client}><NotificationsContent /></QueryClientProvider>;
+}
+
+function NotificationsContent() {
+  const { user, request } = useAuth();
+  const [offset, setOffset] = useState(0);
+  const query = useQuery({
+    queryKey: ["notifications", user?.id, offset],
+    queryFn: ({ signal }) => getNotifications(request, signal, offset),
+  });
+
+  return <section className="page-container min-w-0 [overflow-wrap:anywhere]" aria-labelledby="notifications-title" aria-busy={query.isFetching}>
+    <header className="page-heading">
+      <h1 id="notifications-title">Notifications</h1>
+      <p>Your booking confirmations, offers, and room check-in reminders.</p>
+    </header>
+    <p role="status" className="mb-4 text-sm text-on-surface/70">
+      {query.isFetching ? "Loading notifications..." : ""}
+    </p>
+    {query.isError && <div role="alert" className="mb-6 rounded-md border border-error bg-error-container p-4 text-primary">
+      <p>We couldn't load your notifications. Please try again.</p>
+      <button type="button" className="button secondary-button mt-4" disabled={query.isFetching} onClick={() => void query.refetch()}>Retry</button>
+    </div>}
+    {query.isSuccess && query.data.items.length === 0 && <div className="empty-state">
+      <h2>{offset === 0 ? "No notifications yet." : "No more notifications."}</h2>
+      <p className="mt-2">New booking updates will appear here.</p>
+    </div>}
+    {query.isSuccess && query.data.items.length > 0 && <>
+      <p className="mb-4 text-sm text-on-surface/70">Newest first. Times are in your local timezone.</p>
+      <ul className="space-y-4" aria-label="Your notifications">
+        {query.data.items.map(item => <li key={item.id}>
+          <article className="rounded-lg border border-on-surface/20 bg-surface p-4">
+            <h2 className="text-lg font-semibold text-primary">{titles[item.eventType] ?? "Booking update"}</h2>
+            <p className="mt-2 text-sm">Received <NotificationTime value={item.createdAt} /></p>
+            {typeof item.payload.startTime === "string" && typeof item.payload.endTime === "string" &&
+              <p className="mt-2">{formatTimeRange(item.payload.startTime, item.payload.endTime)}</p>}
+          </article>
+        </li>)}
+      </ul>
+    </>}
+    <nav aria-label="Notification pages" className="mt-6 flex flex-wrap items-center gap-4">
+      <button type="button" className="button secondary-button" disabled={offset === 0 || query.isFetching} onClick={() => setOffset(value => Math.max(0, value - 20))}>Previous</button>
+      <span>Page {Math.floor(offset / 20) + 1}</span>
+      <button type="button" className="button secondary-button" disabled={!query.isSuccess || !query.data.hasMore || query.isFetching} onClick={() => setOffset(value => value + 20)}>Next</button>
+    </nav>
+  </section>;
+}
+
+function NotificationTime({ value }: { value: string }) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? <>Time unavailable</> : <time dateTime={value}>{date.toLocaleString()}</time>;
+}
