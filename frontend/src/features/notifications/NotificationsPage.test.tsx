@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
@@ -104,4 +104,89 @@ it("ignores a previous account's response that arrives after switching", async (
   await screen.findByText("No notifications yet.");
   await act(async () => resolve(page([notice])));
   expect(screen.queryByRole("heading", { name: "Booking confirmed" })).toBeNull();
+});
+
+it.each(["student", "administrator"] as const)("marks only the selected notification read for %s using the keyboard", async role => {
+  const user = userEvent.setup();
+  const request = vi.fn<ApiRequest>().mockResolvedValueOnce(page([
+    notice, { ...notice, id: "43", eventType: "OFFER_READY" },
+  ])).mockResolvedValueOnce({ ...notice, readAt: "2026-11-19T16:00:00Z" });
+  render(view(auth(request as ApiRequest, role)));
+  const card = (await screen.findByRole("heading", { name: "Booking confirmed" })).closest("article")!;
+  const otherCard = screen.getByRole("heading", { name: "Offer ready" }).closest("article")!;
+  expect(within(card).getByText("Unread")).toBeTruthy();
+  within(card).getByRole("button", { name: "Mark as read" }).focus();
+  await user.keyboard("{Enter}");
+  const readLabel = await within(card).findByText("Read");
+  expect(within(card).queryByRole("button", { name: "Mark as read" })).toBeNull();
+  expect(within(card).getByRole("status").textContent).toBe("Notification marked as read.");
+  await waitFor(() => expect(document.activeElement).toBe(readLabel));
+  expect(within(otherCard).getByText("Unread")).toBeTruthy();
+  expect(request).toHaveBeenLastCalledWith("/v1/notifications/42/read", { method: "PATCH" });
+});
+
+it("shows read notifications without an unread dot or mark-read button", async () => {
+  const request = vi.fn<ApiRequest>().mockResolvedValue(page([{ ...notice, readAt: "2026-11-19T16:00:00Z" }]));
+  render(view(auth(request as ApiRequest)));
+  await screen.findByText("Read");
+  expect(screen.queryByText("Unread")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Mark as read" })).toBeNull();
+});
+
+it("keeps the unread marker while saving and prevents duplicate requests", async () => {
+  let resolve!: (value: unknown) => void;
+  const request = vi.fn<ApiRequest>().mockResolvedValueOnce(page([notice]))
+    .mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  render(view(auth(request as ApiRequest)));
+  const button = await screen.findByRole("button", { name: "Mark as read" });
+  fireEvent.click(button); fireEvent.click(button);
+  await screen.findByRole("button", { name: "Marking as read..." });
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText("Unread")).toBeTruthy();
+  expect(request).toHaveBeenCalledTimes(2);
+  await act(async () => resolve({ ...notice, readAt: "2026-11-19T16:00:00Z" }));
+  await screen.findByText("Read");
+});
+
+it("keeps a failed notification unread and allows retry", async () => {
+  const user = userEvent.setup();
+  const request = vi.fn<ApiRequest>().mockResolvedValueOnce(page([notice]))
+    .mockRejectedValueOnce(new Error("Unavailable"))
+    .mockResolvedValueOnce({ ...notice, readAt: "2026-11-19T16:00:00Z" });
+  render(view(auth(request as ApiRequest)));
+  await user.click(await screen.findByRole("button", { name: "Mark as read" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("couldn't mark");
+  expect(screen.getByText("Unread")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Mark as read" }));
+  await screen.findByText("Read");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("ignores an old account's mark-read response after switching accounts", async () => {
+  const user = userEvent.setup();
+  let resolve!: (value: unknown) => void;
+  const first = vi.fn<ApiRequest>().mockResolvedValueOnce(page([notice]))
+    .mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  const second = vi.fn<ApiRequest>().mockResolvedValue(page([notice]));
+  const rendered = render(view(auth(first as ApiRequest)));
+  await user.click(await screen.findByRole("button", { name: "Mark as read" }));
+  rendered.rerender(view(auth(second as ApiRequest, "student", "2")));
+  await screen.findByRole("button", { name: "Mark as read" });
+  await act(async () => resolve({ ...notice, readAt: "2026-11-19T16:00:00Z" }));
+  expect(screen.getByText("Unread")).toBeTruthy();
+  expect(screen.queryByText("Read")).toBeNull();
+});
+
+it("does not pull keyboard focus back if the user moves away while saving", async () => {
+  const user = userEvent.setup();
+  let resolve!: (value: unknown) => void;
+  const request = vi.fn<ApiRequest>().mockResolvedValueOnce(page([notice]))
+    .mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  render(view(auth(request as ApiRequest)));
+  await user.click(await screen.findByRole("button", { name: "Mark as read" }));
+  const catalog = screen.getByRole("link", { name: "Catalog" });
+  catalog.focus();
+  await act(async () => resolve({ ...notice, readAt: "2026-11-19T16:00:00Z" }));
+  await screen.findByText("Read");
+  expect(document.activeElement).toBe(catalog);
 });

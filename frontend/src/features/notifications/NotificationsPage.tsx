@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { useAuth } from "../auth/context";
 import { formatTimeRange } from "../reservations/format";
 import { getNotifications, type NotificationItem } from "./api";
+import { NotificationReadControl } from "./NotificationReadControl";
 
 const titles: Record<NotificationItem["eventType"], string> = {
   BOOKING_CONFIRMED: "Booking confirmed",
@@ -55,6 +56,7 @@ function NotificationsContent() {
         {query.data.items.map(item => <li key={item.id}>
           <article className="rounded-lg border border-on-surface/20 bg-surface p-4">
             <h2 className="text-lg font-semibold text-primary">{titles[item.eventType] ?? "Booking update"}</h2>
+            <NotificationReadControl item={item} />
             <p className="mt-2 text-sm">Received <NotificationTime value={item.createdAt} /></p>
             {typeof item.payload.startTime === "string" && typeof item.payload.endTime === "string" &&
               <p className="mt-2">{formatTimeRange(item.payload.startTime, item.payload.endTime)}</p>}
