@@ -284,3 +284,19 @@ def test_unexpected_error_keeps_shared_envelope_without_private_data(api):
     response = api["client"].get(PATH, headers=HEADERS)
     assert_rejected(api, response, 500, "INTERNAL_ERROR")
     assert "private" not in response.text
+
+
+@pytest.mark.parametrize("status", ["CLAIMED", "OFFER_EXPIRED", "CANCELLED"])
+def test_public_terminal_items_serialize_without_active_positions(api, monkeypatch, status):
+    from app.schemas import PersonalWaitlist
+
+    item = WaitlistItem(
+        id="1", resource_id="11", desired_start=datetime.now(UTC),
+        desired_end=datetime.now(UTC) + timedelta(hours=1), status=status,
+        created_at=datetime.now(UTC), position=3,
+    )
+    monkeypatch.setattr("app.router.list_personal", lambda *_: PersonalWaitlist(items=[item]))
+    response = api["client"].get(PATH, headers=HEADERS)
+    assert response.status_code == 200
+    assert response.json()["items"][0]["status"] == status
+    assert response.json()["items"][0]["position"] is None
