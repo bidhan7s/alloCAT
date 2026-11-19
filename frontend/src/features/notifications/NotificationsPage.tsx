@@ -30,6 +30,7 @@ function NotificationsContent() {
   const query = useQuery({
     queryKey: ["notifications", user?.id, offset],
     queryFn: ({ signal }) => getNotifications(request, signal, offset),
+    refetchInterval: 30_000,
   });
 
   return <section className="page-container min-w-0 [overflow-wrap:anywhere]" aria-labelledby="notifications-title" aria-busy={query.isFetching}>
