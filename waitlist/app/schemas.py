@@ -3,7 +3,9 @@
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StrictInt
+from pydantic import (
+    AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, model_validator,
+)
 from pydantic.alias_generators import to_camel
 
 MAX_ID = 9223372036854775807
@@ -36,9 +38,15 @@ class WaitlistItem(BaseModel):
     resource_id: str
     desired_start: AwareDatetime
     desired_end: AwareDatetime
-    status: Literal["WAITING", "OFFERED", "CANCELLED"]
+    status: Literal["WAITING", "OFFERED", "CLAIMED", "OFFER_EXPIRED", "CANCELLED"]
     created_at: AwareDatetime
     position: int | None
+
+    @model_validator(mode="after")
+    def terminal_position(self) -> "WaitlistItem":
+        if self.status in ("CLAIMED", "OFFER_EXPIRED", "CANCELLED"):
+            self.position = None
+        return self
 
 
 class PersonalWaitlist(BaseModel):
