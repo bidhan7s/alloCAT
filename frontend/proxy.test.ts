@@ -95,7 +95,7 @@ describe("actual Vite API forwarding", () => {
   it.each([
     "/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/users/me",
     "/api/v1/resources", "/api/v1/resources/12", "/api/v1/resources/availability?availableOnly=true",
-    "/api/health/live", "/api/v1/reservations-other", "/api/v1/waitlists-other",
+    "/api/health/live", "/api/v1/reservations-other", "/api/v1/waitlists-other", "/api/v1/notifications-other",
   ])("keeps %s on backend after cutover", async (path) => {
     await start("reservation_service");
     expect(await (await fetch(`${base}${path}`)).json()).toMatchObject({ service: "backend" });
@@ -133,6 +133,28 @@ describe("actual Vite API forwarding", () => {
     expect(response.status).toBe(503);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(received).toEqual(["waitlist"]);
+  });
+
+  it.each([
+    ["/api/v1/notifications", "GET"],
+    ["/api/v1/notifications?limit=20&offset=20", "GET"],
+    ["/api/v1/notifications/9223372036854775807/read", "PATCH"],
+  ])("routes notification %s %s to Reservation independently of booking cutover", async (path, method) => {
+    await start();
+    const response = await fetch(`${base}${path}`, {
+      method, headers: { Authorization: "Bearer example" },
+    });
+    expect(await response.json()).toEqual({
+      service: "reservation", path, method, authorization: "Bearer example", body: "",
+    });
+    expect(received).toEqual(["reservation"]);
+  });
+
+  it("preserves a notification outage without trying another service", async () => {
+    await start();
+    const response = await fetch(`${base}/api/v1/notifications/unavailable`);
+    expect(response.status).toBe(503);
+    expect(received).toEqual(["reservation"]);
   });
 
   it("rejects a misspelled source instead of silently routing to another database", () => {

@@ -13,6 +13,7 @@ export function createApiProxy(env: Record<string, string | undefined>): Record<
     // Match the collection, query strings, and subpaths, but not similar names.
     "^/api/v1/reservations(?:/|\\?|$)": source === "reservation_service" ? reservation : backend,
     "^/api/v1/waitlists(?:/|\\?|$)": waitlist,
+    "^/api/v1/notifications(?:/|\\?|$)": reservation,
     "/api": backend,
   };
 }
