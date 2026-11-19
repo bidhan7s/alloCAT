@@ -3,10 +3,12 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { useAuth } from "../auth/context";
 import { markNotificationRead, type NotificationItem, type NotificationsResponse } from "./api";
+import { useNotificationStatus } from "./statusContext";
 
 export function NotificationReadControl({ item }: { item: NotificationItem }) {
   const { user, request } = useAuth();
   const client = useQueryClient();
+  const { refreshUnread } = useNotificationStatus();
   const submitting = useRef(false);
   const readLabel = useRef<HTMLSpanElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -24,6 +26,7 @@ export function NotificationReadControl({ item }: { item: NotificationItem }) {
         items: previous.items.map(notification => notification.id === result.id
           ? { ...notification, readAt: result.readAt } : notification),
       } : previous);
+      refreshUnread();
     },
   });
 
