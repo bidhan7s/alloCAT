@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter } from "react-router-dom";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ApiRequest } from "../../api";
 import { AuthContext, type AuthState } from "../auth/context";
@@ -23,8 +24,13 @@ function auth(request: ApiRequest, id: string | null = "1"): AuthState {
     signIn: vi.fn(), signOut: vi.fn(), retryUser: vi.fn(),
   };
 }
-function view(value: AuthState) {
-  return <MemoryRouter><AuthContext.Provider value={value}><NotificationAlerts /></AuthContext.Provider></MemoryRouter>;
+function view(value: AuthState, showHeading = false) {
+  return <MemoryRouter><AuthContext.Provider value={value}>
+    <button type="button">Continue working</button>
+    <Link to="/notifications">Notifications</Link>
+    {showHeading && <h1 id="notifications-title" tabIndex={-1}>Notifications page</h1>}
+    <NotificationAlerts />
+  </AuthContext.Provider></MemoryRouter>;
 }
 async function tick(ms = 0) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); }
 
@@ -112,4 +118,65 @@ it("signals new notifications once and keeps a background popup until the user r
   } finally {
     window.removeEventListener("allocat:notification-arrived", listener);
   }
+});
+
+it.each(["Escape", "Enter"])("returns focus to the previous control when dismissing with %s", async key => {
+  const request = vi.fn<ApiRequest>().mockResolvedValueOnce(page()).mockResolvedValue(page(notice("42")));
+  render(view(auth(request as ApiRequest)));
+  const previous = screen.getByRole("button", { name: "Continue working" });
+  act(() => previous.focus());
+  await tick(); await tick(30_000);
+  expect(document.activeElement).toBe(previous);
+  vi.useRealTimers();
+  const user = userEvent.setup();
+  act(() => screen.getByRole("button", { name: "Dismiss" }).focus());
+  await user.keyboard(`{${key}}`);
+  expect(screen.queryByLabelText("New notification")).toBeNull();
+  expect(document.activeElement).toBe(previous);
+});
+
+it("does not move focus when a popup times out while the user works elsewhere", async () => {
+  const request = vi.fn<ApiRequest>().mockResolvedValueOnce(page()).mockResolvedValue(page(notice("42")));
+  render(view(auth(request as ApiRequest)));
+  const previous = screen.getByRole("button", { name: "Continue working" });
+  act(() => previous.focus());
+  await tick(); await tick(30_000); await tick(5_000);
+  expect(screen.queryByLabelText("New notification")).toBeNull();
+  expect(document.activeElement).toBe(previous);
+});
+
+it("keeps the popup open when the mouse leaves but keyboard focus is still inside", async () => {
+  const request = vi.fn<ApiRequest>().mockResolvedValueOnce(page()).mockResolvedValue(page(notice("42")));
+  render(view(auth(request as ApiRequest)));
+  await tick(); await tick(30_000);
+  const popup = screen.getByLabelText("New notification");
+  fireEvent.mouseEnter(popup);
+  act(() => screen.getByRole("button", { name: "Dismiss" }).focus());
+  fireEvent.mouseLeave(popup);
+  await tick(10_000);
+  expect(screen.getByLabelText("New notification")).toBeTruthy();
+});
+
+it("falls back to Notifications when the previous control can no longer receive focus", async () => {
+  const request = vi.fn<ApiRequest>().mockResolvedValueOnce(page()).mockResolvedValue(page(notice("42")));
+  render(view(auth(request as ApiRequest)));
+  const previous = screen.getByRole("button", { name: "Continue working" });
+  act(() => previous.focus());
+  await tick(); await tick(30_000);
+  act(() => screen.getByRole("button", { name: "Dismiss" }).focus());
+  (previous as HTMLButtonElement).disabled = true;
+  fireEvent.keyDown(screen.getByRole("button", { name: "Dismiss" }), { key: "Escape" });
+  expect(document.activeElement).toBe(screen.getByRole("link", { name: "Notifications" }));
+});
+
+it("focuses the heading when View notifications is activated with the page already open", async () => {
+  const request = vi.fn<ApiRequest>().mockResolvedValueOnce(page()).mockResolvedValue(page(notice("42")));
+  render(view(auth(request as ApiRequest), true));
+  await tick(); await tick(30_000);
+  vi.useRealTimers();
+  const user = userEvent.setup();
+  act(() => screen.getByRole("link", { name: "View notifications" }).focus());
+  await user.keyboard("{Enter}");
+  expect(screen.queryByLabelText("New notification")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Notifications page" }));
 });

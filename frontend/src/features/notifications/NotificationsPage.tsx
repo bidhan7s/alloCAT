@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
@@ -28,6 +28,8 @@ function NotificationsSession() {
 
 function NotificationsContent() {
   const { user, request } = useAuth();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
   const [offset, setOffset] = useState(0);
   const query = useQuery({
     queryKey: ["notifications", user?.id, offset],
@@ -37,7 +39,7 @@ function NotificationsContent() {
 
   return <section className="page-container min-w-0 [overflow-wrap:anywhere]" aria-labelledby="notifications-title" aria-busy={query.isFetching}>
     <header className="page-heading">
-      <h1 id="notifications-title">Notifications</h1>
+      <h1 ref={heading} tabIndex={-1} id="notifications-title">Notifications</h1>
       <p>Your booking confirmations, offers, and room check-in reminders.</p>
     </header>
     <p role="status" className="mb-4 text-sm text-on-surface/70">

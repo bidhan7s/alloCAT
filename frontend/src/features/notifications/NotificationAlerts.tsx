@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { useAuth } from "../auth/context";
@@ -14,7 +14,11 @@ function AlertsSession() {
   const { request } = useAuth();
   const { updateUnread, registerRefresh } = useNotificationStatus();
   const [popup, setPopup] = useState(0);
-  const [paused, setPaused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const paused = hovered || focused;
+  const popupElement = useRef<HTMLElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
   const [visible, setVisible] = useState(() => document.visibilityState === "visible");
 
   useEffect(() => {
@@ -95,13 +99,43 @@ function AlertsSession() {
     return () => document.removeEventListener("visibilitychange", update);
   }, []);
 
-  return popup ? <aside aria-label="New notification" className="fixed bottom-4 right-4 z-50 max-w-[calc(100vw-2rem)] rounded-lg border border-accent bg-surface p-4 text-on-surface shadow-lg"
-    onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}
-    onFocus={() => setPaused(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setPaused(false); }}>
+  function dismiss(restoreFocus: boolean) {
+    if (restoreFocus && popupElement.current?.contains(document.activeElement)) {
+      const previous = returnFocus.current;
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      // The previous control may have disappeared or become disabled.
+      if (!previous || document.activeElement !== previous) {
+        const fallback = document.querySelector<HTMLElement>('a[href="/notifications"]')
+          ?? document.getElementById("main-content");
+        fallback?.focus({ preventScroll: true });
+      }
+    }
+    returnFocus.current = null;
+    setPopup(0);
+    setHovered(false);
+    setFocused(false);
+  }
+
+  return popup ? <aside ref={popupElement} aria-label="New notification" className="fixed bottom-4 right-4 z-50 max-w-[calc(100vw-2rem)] rounded-lg border border-accent bg-surface p-4 text-on-surface shadow-lg"
+    onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
+    onFocus={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) {
+        returnFocus.current = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null;
+      }
+      setFocused(true);
+    }}
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}
+    onKeyDown={event => {
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); dismiss(true); }
+    }}>
     <p role="status">You have new booking updates.</p>
     <div className="mt-3 flex flex-wrap items-center gap-4">
-      <Link to="/notifications" onClick={() => { setPopup(0); setPaused(false); }}>View notifications</Link>
-      <button type="button" className="button secondary-button" onClick={() => { setPopup(0); setPaused(false); }}>Dismiss</button>
+      <Link to="/notifications" onClick={() => {
+        dismiss(false);
+        // The page may already be open, in which case routing won't remount it.
+        document.getElementById("notifications-title")?.focus({ preventScroll: true });
+      }}>View notifications</Link>
+      <button type="button" className="button secondary-button" onClick={() => dismiss(true)}>Dismiss</button>
     </div>
   </aside> : null;
 }

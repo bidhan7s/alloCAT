@@ -30,6 +30,7 @@ it.each(["student", "administrator"] as const)("shows the page and account navig
   const request = vi.fn<ApiRequest>().mockResolvedValue(page([notice]));
   render(view(auth(request as ApiRequest, role)));
   await screen.findByRole("heading", { name: "Booking confirmed" });
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Notifications", level: 1 }));
   expect(screen.getByRole("link", { name: "Notifications" }).getAttribute("aria-current")).toBe("page");
   expect(request).toHaveBeenCalledWith("/v1/notifications?limit=20&offset=0", expect.objectContaining({ signal: expect.any(AbortSignal) }));
 });
