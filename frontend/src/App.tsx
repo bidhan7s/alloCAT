@@ -4,6 +4,7 @@ import { AppShell } from "./components/AppShell";
 import { AuthForm } from "./features/auth/AuthForm";
 import { useAuth } from "./features/auth/context";
 import { RequireAccess } from "./features/auth/RequireAccess";
+import { BrowserNotifications } from "./features/notifications/BrowserNotifications";
 import { NotificationsPage } from "./features/notifications/NotificationsPage";
 import { MyReservationsPage } from "./features/reservations/MyReservationsPage";
 import { CheckInPage } from "./features/reservations/CheckInPage";
@@ -18,6 +19,7 @@ export default function App() {
   const { user } = useAuth();
   return (
     <AppShell><WaitlistOfferSession userId={user?.id}>
+      <BrowserNotifications />
       <Routes>
         <Route path="/login" element={<AuthForm key="login" />} />
         <Route path="/register" element={<AuthForm key="register" registering />} />
