@@ -30,7 +30,7 @@ function page(auth: AuthState, app = false, url = "/check-in") {
 
 function fill(id = "9223372036854775807", qr = "room:123") {
   fireEvent.change(screen.getByLabelText("Reservation ID"), { target: { value: id } });
-  fireEvent.change(screen.getByLabelText("Simulated room QR"), { target: { value: qr } });
+  fireEvent.change(screen.getByLabelText("Room QR code"), { target: { value: qr } });
 }
 
 function submit() { fireEvent.submit(screen.getByRole("form", { name: "Room check-in" })); }
@@ -70,7 +70,7 @@ it.each([selectedRoom, secondRoom])("selects and submits the exact large ID $id 
   expect(screen.getByText(booking.resource!.location)).toBeTruthy();
   expect(screen.getByText(formatTimeRange(booking.startTime, booking.endTime), { normalizer: (text) => text })).toBeTruthy();
   expect(document.querySelector("time")?.getAttribute("datetime")).toBe(booking.checkinDeadline);
-  fireEvent.change(screen.getByLabelText("Simulated room QR"), { target: { value: `room:${booking.resourceId}` } });
+  fireEvent.change(screen.getByLabelText("Room QR code"), { target: { value: `room:${booking.resourceId}` } });
   submit();
   await screen.findByText(`Check-in recorded for reservation ${booking.id}.`);
   expect(request).toHaveBeenNthCalledWith(1, "/v1/reservations", expect.objectContaining({ signal: expect.any(AbortSignal) }));
@@ -112,7 +112,7 @@ it("rejects a selected booking that reaches its deadline before submission", asy
   const request = vi.fn().mockResolvedValueOnce({ items: [selectedRoom] });
   render(page(authFor(request), false, `/check-in?reservationId=${selectedRoom.id}`));
   await screen.findByRole("form");
-  fireEvent.change(screen.getByLabelText("Simulated room QR"), { target: { value: "room:123" } });
+  fireEvent.change(screen.getByLabelText("Room QR code"), { target: { value: "room:123" } });
   clock.mockReturnValue(Date.parse(selectedRoom.checkinDeadline!));
   submit();
   expect(screen.getByText(/This reservation is unavailable for check-in/)).toBeTruthy();
@@ -138,10 +138,10 @@ it("resets selection and QR input when navigating to a different booking", async
     </AuthContext.Provider>
   </MemoryRouter>);
   await screen.findByRole("heading", { name: "Library room" });
-  fireEvent.change(screen.getByLabelText("Simulated room QR"), { target: { value: "room:123" } });
+  fireEvent.change(screen.getByLabelText("Room QR code"), { target: { value: "room:123" } });
   fireEvent.click(screen.getByRole("link", { name: "Choose second booking" }));
   await screen.findByRole("heading", { name: "Science room" });
-  expect((screen.getByLabelText("Simulated room QR") as HTMLInputElement).value).toBe("");
+  expect((screen.getByLabelText("Room QR code") as HTMLInputElement).value).toBe("");
 });
 
 it.each(["student", "administrator"] as const)("opens /check-in and its navigation for %s without fetching history", role => {
@@ -218,7 +218,7 @@ it.each(["0", "01", "9223372036854775808", "1e3", "-1"])("rejects invalid reserv
   expect(request).not.toHaveBeenCalled();
 });
 
-it.each(["Reservation ID", "Simulated room QR"])("discards a late success after %s changes, even if the input is restored", async label => {
+it.each(["Reservation ID", "Room QR code"])("discards a late success after %s changes, even if the input is restored", async label => {
   const pending = deferred();
   const request = vi.fn().mockReturnValue(pending.promise);
   render(page(authFor(request)));
@@ -239,7 +239,7 @@ it("discards a late failure after an input changes", async () => {
   render(page(authFor(vi.fn().mockReturnValue(pending.promise))));
   fill();
   submit();
-  fireEvent.change(screen.getByLabelText("Simulated room QR"), { target: { value: "room:456" } });
+  fireEvent.change(screen.getByLabelText("Room QR code"), { target: { value: "room:456" } });
   await act(async () => pending.reject(new Error("Old request failed")));
   expect(screen.queryByRole("region", { name: "Check-in error" })).toBeNull();
 });
@@ -299,7 +299,7 @@ it.each(["resolve", "reject"] as const)("does not steal focus after movement awa
   const button = screen.getByRole("button", { name: "Check in" });
   button.focus();
   submit();
-  screen.getByLabelText("Simulated room QR").focus();
+  screen.getByLabelText("Room QR code").focus();
   button.focus();
   await act(async () => {
     if (outcome === "resolve") pending.resolve(result);
@@ -323,10 +323,10 @@ it("does not move focus when the browser loses focus during submission", async (
   expect(screen.getByRole("status").textContent).toContain("Check-in recorded");
 });
 
-it.each(["Reservation ID", "Simulated room QR"])("focuses invalid %s and associates its error without an alert", label => {
+it.each(["Reservation ID", "Room QR code"])("focuses invalid %s and associates its error without an alert", label => {
   const request = vi.fn();
   render(page(authFor(request)));
-  if (label === "Simulated room QR") fill("42", "");
+  if (label === "Room QR code") fill("42", "");
   submit();
   const input = screen.getByLabelText(label);
   expect(document.activeElement).toBe(input);
@@ -362,7 +362,7 @@ it("keeps manual check-in available when the selected form camera is unavailable
   await screen.findByRole("form");
   fireEvent.click(screen.getByRole("button", { name: "Start camera" }));
   expect(screen.getByText(/Camera unavailable/)).toBeTruthy();
-  const input = screen.getByLabelText("Simulated room QR") as HTMLInputElement;
+  const input = screen.getByLabelText("Room QR code") as HTMLInputElement;
   expect(input.disabled).toBe(false);
   fireEvent.change(input, { target: { value: "room:123" } });
   expect(request).toHaveBeenCalledTimes(1);
@@ -393,7 +393,7 @@ it("stops an active camera on valid manual submission and ignores a late scan wh
   const preview = screen.getByLabelText("Camera preview") as HTMLVideoElement;
   Object.defineProperties(preview, { readyState: { value: 2 }, videoWidth: { value: 2 }, videoHeight: { value: 2 } });
   expect(stop).not.toHaveBeenCalled();
-  const input = screen.getByLabelText("Simulated room QR") as HTMLInputElement;
+  const input = screen.getByLabelText("Room QR code") as HTMLInputElement;
   fireEvent.change(input, { target: { value: "room:123" } });
   fireEvent.click(screen.getByRole("button", { name: "Check in" }));
   expect(stop).toHaveBeenCalledOnce();

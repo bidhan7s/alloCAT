@@ -41,7 +41,7 @@ function scan(text: string) {
   scanner.text = text;
   fireEvent.click(screen.getByRole("button", { name: "Simulate scan" }));
 }
-function field() { return screen.getByLabelText("Simulated room QR") as HTMLInputElement; }
+function field() { return screen.getByLabelText("Room QR code") as HTMLInputElement; }
 
 it.each(["123", "9223372036854775807"])("fills a valid scan for room %s without submitting until confirmation", async resourceId => {
   const request = await form({ ...booking, resourceId });
@@ -92,12 +92,20 @@ it("uses the same validation for typing and scanning", async () => {
 });
 
 
-it("rejects a scanned trailing newline without silently submitting normalized text", async () => {
-  const request = await form();
-  scan("room:123\n");
-  expect(document.getElementById("check-in-field-error")?.textContent).toContain("not a valid room QR");
-  fireEvent.click(screen.getByRole("button", { name: "Check in" }));
+it.each([
+  ["123", "\n"],
+  ["9223372036854775807", "\r\n"],
+])("explains a scanned trailing line break for room %s and blocks submission", async (resourceId, lineBreak) => {
+  const request = await form({ ...booking, resourceId });
+  const text = `room:${resourceId}`;
+  const message = "This QR code contains a line break. Rescan it or enter the room code manually.";
+  scan(text + lineBreak);
+  expect(field().value).toBe(text);
+  expect(document.getElementById("check-in-field-error")?.textContent).toBe(message);
   expect(request).toHaveBeenCalledTimes(1);
-  scan("room:123");
+  fireEvent.click(screen.getByRole("button", { name: "Check in" }));
+  expect(document.getElementById("check-in-field-error")?.textContent).toBe(message);
+  expect(request).toHaveBeenCalledTimes(1);
+  scan(text);
   expect(field().getAttribute("aria-invalid")).toBeNull();
 });
