@@ -14,16 +14,22 @@ from app.modules.reservations.errors import reservation_error
 def list_notifications(
     db: Session, user_id: int, *, limit: int, offset: int,
 ) -> NotificationsResponse:
+    owned_visible = (
+        Notification.user_id == user_id, reminder_is_visible(func.clock_timestamp()),
+    )
     records = list(db.scalars(
         select(Notification)
-        .where(Notification.user_id == user_id, reminder_is_visible(func.clock_timestamp()))
+        .where(*owned_visible)
         .order_by(Notification.created_at.desc(), Notification.id.desc())
         .limit(limit + 1)
         .offset(offset)
     ).all())
+    has_unread = bool(db.scalar(select(select(Notification.id).where(
+        *owned_visible, Notification.read_at.is_(None),
+    ).exists())))
     return NotificationsResponse(
         items=[notification_item(item) for item in records[:limit]],
-        limit=limit, offset=offset, has_more=len(records) > limit,
+        limit=limit, offset=offset, has_more=len(records) > limit, has_unread=has_unread,
     )
 
 
