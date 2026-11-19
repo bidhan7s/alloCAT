@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { useAuth } from "../auth/context";
 import { getPersonalReservations } from "./api";
@@ -8,10 +8,13 @@ import { ReservationCard } from "./ReservationCard";
 
 export function MyReservationsPage() {
   const { user } = useAuth();
-  return user ? <ReservationsSession key={user.id} /> : null;
+  const [params] = useSearchParams();
+  const reservationId = params.get("reservationId");
+  // A different account or booking link must load fresh owned booking details.
+  return user ? <ReservationsSession key={JSON.stringify([user.id, reservationId])} reservationId={reservationId} /> : null;
 }
 
-function ReservationsSession() {
+function ReservationsSession({ reservationId }: { reservationId: string | null }) {
   const [client] = useState(() => new QueryClient({
     defaultOptions: { queries: { staleTime: 0, retry: false } },
   }));
@@ -19,24 +22,29 @@ function ReservationsSession() {
 
   return (
     <QueryClientProvider client={client}>
-      <ReservationsContent />
+      <ReservationsContent reservationId={reservationId} />
     </QueryClientProvider>
   );
 }
 
-function ReservationsContent() {
+function ReservationsContent({ reservationId }: { reservationId: string | null }) {
   const { user, request } = useAuth();
   const query = useQuery({
     queryKey: ["personal-reservations", user?.id],
     queryFn: ({ signal }) => getPersonalReservations(request, signal),
   });
+  const reservations = query.data?.items.filter(item => reservationId === null || item.id === reservationId) ?? [];
 
   return (
     <section className="page-container min-w-0 [overflow-wrap:anywhere]" aria-labelledby="my-reservations-title" aria-busy={query.isFetching}>
       <header className="page-heading">
-        <h1 id="my-reservations-title">My Reservations</h1>
-        <p>View your room and equipment reservations.</p>
+        <h1 id="my-reservations-title">{reservationId === null ? "My Reservations" : "Booking details"}</h1>
+        <p>{reservationId === null ? "View your room and equipment reservations." : "Current details for your booking."}</p>
       </header>
+      {reservationId !== null && <p className="mb-4 flex flex-wrap gap-4">
+        <Link to="/notifications">Back to notifications</Link>
+        <Link to="/my-reservations">View all reservations</Link>
+      </p>}
       <p role="status" className="mb-4 text-sm text-on-surface/70">
         {query.isFetching
           ? query.data ? "Updating reservations..." : "Loading reservations..."
@@ -67,18 +75,23 @@ function ReservationsContent() {
           </button>
         </div>
       )}
-      {query.isSuccess && query.data.items.length === 0 && (
+      {query.isSuccess && reservationId !== null && reservations.length === 0 && (
+        <div className="empty-state"><h2>This booking is no longer available.</h2>
+          <p className="mt-2">It may no longer exist or may not be available to this account.</p>
+        </div>
+      )}
+      {query.isSuccess && reservationId === null && reservations.length === 0 && (
         <div className="empty-state">
           <h2 className="text-lg font-semibold text-primary">No reservations yet.</h2>
           <p className="mt-2">Find something to reserve in the catalog.</p>
           <Link to="/resources" className="mt-4 inline-block">Browse catalog</Link>
         </div>
       )}
-      {query.data && query.data.items.length > 0 && (
+      {query.data && reservations.length > 0 && (
         <>
           <p className="mb-4 text-sm text-on-surface/70">Times are in your local timezone.</p>
           <ul className="space-y-4" aria-label="Your reservations">
-            {query.data.items.map((reservation) => (
+            {reservations.map((reservation) => (
               <li key={reservation.id}>
                 <ReservationCard reservation={reservation} />
               </li>

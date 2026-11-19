@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 
 import { useAuth } from "../auth/context";
 import { formatTimeRange } from "../reservations/format";
@@ -62,6 +63,11 @@ function NotificationsContent() {
             <p className="mt-2 text-sm">Received <NotificationTime value={item.createdAt} /></p>
             {typeof item.payload.startTime === "string" && typeof item.payload.endTime === "string" &&
               <p className="mt-2">{formatTimeRange(item.payload.startTime, item.payload.endTime)}</p>}
+            {(item.eventType === "BOOKING_CONFIRMED" || item.eventType === "ROOM_CHECKIN_REMINDER") && (
+              typeof item.payload.reservationId === "string" && /^[1-9]\d*$/.test(item.payload.reservationId)
+                ? <Link className="mt-3 inline-block" to={`/my-reservations?reservationId=${encodeURIComponent(item.payload.reservationId)}`}>View booking</Link>
+                : <p className="mt-3 text-sm">Booking link unavailable.</p>
+            )}
           </article>
         </li>)}
       </ul>
