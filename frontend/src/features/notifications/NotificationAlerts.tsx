@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import { useAuth } from "../auth/context";
 import { getNotifications } from "./api";
+import { useNotificationStatus } from "./statusContext";
 
 export function NotificationAlerts() {
   const { user, status } = useAuth();
@@ -11,6 +12,7 @@ export function NotificationAlerts() {
 
 function AlertsSession() {
   const { request } = useAuth();
+  const { updateUnread, registerRefresh } = useNotificationStatus();
   const [popup, setPopup] = useState(0);
   const [paused, setPaused] = useState(false);
   const [visible, setVisible] = useState(() => document.visibilityState === "visible");
@@ -20,11 +22,17 @@ function AlertsSession() {
     let timer: number | undefined;
     let newestId: bigint | null = null;
     let sequence = 0;
+    let checking = false;
+    let refreshPending = false;
+    let readRevision = 0;
 
     async function check() {
+      checking = true;
+      const revision = readRevision;
       try {
         const result = await getNotifications(request, controller.signal);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || revision !== readRevision) return;
+        updateUnread(typeof result.hasUnread === "boolean" ? result.hasUnread : null);
         // IDs stay strings in API responses because they can exceed JavaScript's
         // safe integer range. The first successful page establishes the baseline.
         const ids = result.items.map(item => BigInt(item.id));
@@ -41,19 +49,38 @@ function AlertsSession() {
           window.dispatchEvent(new Event("allocat:notification-arrived"));
         }
       } catch {
+        if (!controller.signal.aborted && revision === readRevision) updateUnread(null);
         // A failed check must not trigger an alert or reset the baseline.
         // The notification page provides errors and a manual retry.
       } finally {
-        if (!controller.signal.aborted) timer = window.setTimeout(() => void check(), 30_000);
+        checking = false;
+        if (!controller.signal.aborted) {
+          const delay = refreshPending ? 0 : 30_000;
+          refreshPending = false;
+          timer = window.setTimeout(() => void check(), delay);
+        }
       }
     }
 
+    const refresh = () => {
+      // A response requested before mark-read cannot answer the new unread state.
+      readRevision++;
+      updateUnread(null);
+      if (checking) {
+        refreshPending = true;
+      } else {
+        window.clearTimeout(timer);
+        void check();
+      }
+    };
+    const unregisterRefresh = registerRefresh(refresh);
     void check();
     return () => {
       controller.abort();
       window.clearTimeout(timer);
+      unregisterRefresh();
     };
-  }, [request]);
+  }, [request, updateUnread, registerRefresh]);
 
   useEffect(() => {
     if (!popup || paused || !visible) return;

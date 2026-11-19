@@ -14,6 +14,8 @@ export interface NotificationsResponse {
   limit: number;
   offset: number;
   hasMore: boolean;
+  // SCRUM-95 currently omits this field. Missing means unknown, not all read.
+  hasUnread?: boolean;
 }
 
 export function getNotifications(
