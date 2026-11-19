@@ -55,6 +55,8 @@ async (page) => {
     new URL(response.url()).pathname === `/api/v1/reservations/${booking.id}/cancel` &&
     response.request().method() === "POST");
   await card.getByRole("button", { name: `Cancel reservation for ${roomName}`, exact: true }).click();
+  await card.getByRole("dialog", { name: "Cancel this reservation?" })
+    .getByRole("button", { name: "Cancel reservation", exact: true }).click();
   const cancelled = await cancelResponse;
   if (cancelled.status() !== 200 || (await cancelled.json()).status !== "CANCELLED") {
     throw new Error(`Cancellation failed: ${cancelled.status()}`);

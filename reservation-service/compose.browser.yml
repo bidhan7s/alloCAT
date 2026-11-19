@@ -1,7 +1,9 @@
 # Use only with compose.integration.yml and a separate browser-test project.
 services:
   frontend-proxy:
-    ports: ["127.0.0.1:5183:5173"]
+    ports: ["127.0.0.1:5183:80"]
+    depends_on:
+      waitlist: {condition: service_healthy}
 
 # The HTTP-only suite's internal network does not publish ports to the host.
 networks:
