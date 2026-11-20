@@ -7,7 +7,7 @@ from sqlalchemy.exc import DisconnectionError, InterfaceError, OperationalError,
 from sqlalchemy.orm import Session
 
 from app.accounts import CurrentAccount
-from app.auth import get_current_account
+from app.auth import get_current_account, require_student
 from app.core.db import get_db, settings
 from app.modules.reservations.account_limit import MAXIMUM_ACCOUNT_RESERVATIONS
 from app.modules.reservations.availability import unavailable_resource_ids
@@ -31,10 +31,12 @@ from app.modules.reservations.errors import ReservationContractRoute, reservatio
 from app.modules.reservations.offer_claims import ClaimCoordinationCheck, claim_offer
 from app.modules.reservations.offer_decline_schemas import OfferDeclined
 from app.modules.reservations.offer_declines import decline_offer
+from app.modules.reservations.offer_reads import list_pending_offers
 from app.modules.reservations.qr import generate_room_qr_svg
 from app.modules.reservations.schemas import (
     MAX_RESOURCE_ID,
     BookingRulesResponse,
+    PersonalOffersResponse,
     PersonalReservationsResponse,
     ReservationCancelled,
     ReservationCheckedIn,
@@ -131,6 +133,15 @@ def personal_reservations(
         context.user_id,
         get_resource=context.get_resource,
     )
+
+
+@reservations_router.get("/offers")
+def personal_offers(
+    account: Annotated[CurrentAccount, Depends(require_student)],
+    db: Annotated[Session, Depends(get_db)],
+) -> PersonalOffersResponse:
+    """Return this student's pending offers and their stored deadlines."""
+    return list_pending_offers(db, int(account.id))
 
 
 @reservations_router.post(
