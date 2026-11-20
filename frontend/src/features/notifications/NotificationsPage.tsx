@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { Link } from "react-router-dom";
 
 import { useAuth } from "../auth/context";
+import { isOfferId } from "../offers/api";
 import { formatTimeRange } from "../reservations/format";
 import { getNotifications, type NotificationItem } from "./api";
 import { NotificationReadControl } from "./NotificationReadControl";
@@ -69,6 +70,11 @@ function NotificationsContent() {
               typeof item.payload.reservationId === "string" && /^[1-9]\d*$/.test(item.payload.reservationId)
                 ? <Link className="mt-3 inline-block" to={`/my-reservations?reservationId=${encodeURIComponent(item.payload.reservationId)}`}>View booking</Link>
                 : <p className="mt-3 text-sm">Booking link unavailable.</p>
+            )}
+            {item.eventType === "OFFER_READY" && (
+              isOfferId(item.payload.offerId)
+                ? <Link className="mt-3 inline-block" to={`/offers/${encodeURIComponent(item.payload.offerId)}`}>View offer</Link>
+                : <p className="mt-3 text-sm">Offer link unavailable.</p>
             )}
           </article>
         </li>)}
