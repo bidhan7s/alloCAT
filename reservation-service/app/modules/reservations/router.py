@@ -31,11 +31,13 @@ from app.modules.reservations.errors import ReservationContractRoute, reservatio
 from app.modules.reservations.offer_claims import ClaimCoordinationCheck, claim_offer
 from app.modules.reservations.offer_decline_schemas import OfferDeclined
 from app.modules.reservations.offer_declines import decline_offer
+from app.modules.reservations.offer_details import get_offer_details
 from app.modules.reservations.offer_reads import list_pending_offers
 from app.modules.reservations.qr import generate_room_qr_svg
 from app.modules.reservations.schemas import (
     MAX_RESOURCE_ID,
     BookingRulesResponse,
+    OfferDetails,
     PersonalOffersResponse,
     PersonalReservationsResponse,
     ReservationCancelled,
@@ -142,6 +144,16 @@ def personal_offers(
 ) -> PersonalOffersResponse:
     """Return this student's pending offers and their stored deadlines."""
     return list_pending_offers(db, int(account.id))
+
+
+@reservations_router.get("/offers/{offer_id}", response_model=OfferDetails)
+def offer_details(
+    offer_id: Annotated[int, Path(gt=0, le=MAX_RESOURCE_ID)],
+    account: Annotated[CurrentAccount, Depends(get_current_account)],
+    db: Annotated[Session, Depends(get_db)],
+) -> OfferDetails:
+    """Show only the signed-in recipient's ready offer, including closed history."""
+    return get_offer_details(db, int(account.id), offer_id)
 
 
 @reservations_router.post(

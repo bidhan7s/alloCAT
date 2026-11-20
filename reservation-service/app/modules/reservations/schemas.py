@@ -78,6 +78,22 @@ class ReservationCancelled(BaseModel):
     released_at: AwareDatetime
 
 
+class OfferDetails(BaseModel):
+    """Current owned offer information; reading it does not authorize a claim."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    id: str
+    resource_id: str
+    status: Literal["PENDING", "CLAIMED", "DECLINED", "EXPIRED", "INVALIDATED"]
+    start_time: AwareDatetime
+    end_time: AwareDatetime
+    ready_at: AwareDatetime
+    expires_at: AwareDatetime
+    leave_requested_at: AwareDatetime | None
+    server_time: AwareDatetime
+
+
 class PendingOfferItem(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
