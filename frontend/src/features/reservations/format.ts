@@ -7,6 +7,11 @@ const dateTimeRangeFormat = new Intl.DateTimeFormat("en-US", {
   minute: "2-digit",
 });
 
+export function formatDateTime(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? "" : dateTimeRangeFormat.format(date);
+}
+
 export function formatTimeRange(startIso: string, endIso: string): string {
   const start = new Date(startIso);
   const end = new Date(endIso);

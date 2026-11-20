@@ -78,6 +78,20 @@ class ReservationCancelled(BaseModel):
     released_at: AwareDatetime
 
 
+class PendingOfferItem(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    offer_id: str
+    waitlist_entry_id: str
+    start_time: AwareDatetime
+    end_time: AwareDatetime
+    expires_at: AwareDatetime
+
+
+class PersonalOffersResponse(BaseModel):
+    items: list[PendingOfferItem]
+
+
 class ReservationCheckInBody(BaseModel):
     """Accept scanned text; room identity and eligibility belong to the service."""
 

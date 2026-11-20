@@ -11,11 +11,12 @@ import { BrowseCatalogPage } from "./features/resources/BrowseCatalogPage";
 import { BrowseDetailPage } from "./features/resources/BrowseDetailPage";
 import { BrowseLayout } from "./features/resources/BrowseLayout";
 import { MyWaitlistsPage } from "./features/waitlists/MyWaitlistsPage";
+import { WaitlistOfferSession } from "./features/waitlists/WaitlistOfferSession";
 
 export default function App() {
   const { user } = useAuth();
   return (
-    <AppShell>
+    <AppShell><WaitlistOfferSession userId={user?.id}>
       <Routes>
         <Route path="/login" element={<AuthForm key="login" />} />
         <Route path="/register" element={<AuthForm key="register" registering />} />
@@ -50,6 +51,6 @@ export default function App() {
           <Link to="/resources">Back to catalog</Link>
         </section>} />
       </Routes>
-    </AppShell>
+    </WaitlistOfferSession></AppShell>
   );
 }
