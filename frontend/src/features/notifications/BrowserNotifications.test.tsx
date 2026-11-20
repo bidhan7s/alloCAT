@@ -114,9 +114,9 @@ describe.each(["student", "administrator"] as const)("%s browser notifications",
     permission = "granted";
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     browserNotification.mockImplementation(() => { throw new Error("Unsupported"); });
-    const page = { items: [], limit: 20, offset: 0, hasMore: false };
+    const page = { items: [], limit: 20, offset: 0, hasMore: false, hasUnread: false };
     const request = vi.fn<ApiRequest>().mockResolvedValueOnce(page).mockResolvedValue({
-      ...page, items: [{ id: "42", readAt: null, eventType: "BOOKING_CONFIRMED", payload: {} }],
+      ...page, hasUnread: true, items: [{ id: "42", readAt: null, eventType: "BOOKING_CONFIRMED", payload: {} }],
     });
     render(view(auth(request as ApiRequest), "/notifications", true));
     await tick(); await tick(30_000);

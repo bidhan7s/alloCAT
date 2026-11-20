@@ -10,7 +10,7 @@ const notice = (id: string, readAt: string | null = null) => ({
   id, eventType: "BOOKING_CONFIRMED", eventId: "17", payload: {},
   createdAt: "2026-11-19T15:00:00Z", readAt,
 });
-const page = (...items: ReturnType<typeof notice>[]) => ({ items, limit: 20, offset: 0, hasMore: false });
+const page = (...items: ReturnType<typeof notice>[]) => ({ items, limit: 20, offset: 0, hasMore: false, hasUnread: items.some(item => item.readAt === null) });
 beforeEach(() => {
   vi.useFakeTimers();
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");

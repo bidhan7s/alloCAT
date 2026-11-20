@@ -13,7 +13,7 @@ const notice: NotificationItem = {
   id: "42", eventId: "17", eventType: "BOOKING_CONFIRMED", payload: { reservationId: "17" },
   createdAt: "2026-11-19T15:00:00Z", readAt: null,
 };
-const notifications = (item = notice) => ({ items: [item], limit: 20, offset: 0, hasMore: false });
+const notifications = (item = notice) => ({ items: [item], limit: 20, offset: 0, hasMore: false, hasUnread: item.readAt === null });
 const booking: PersonalReservation = {
   id: "17", resourceId: "3", status: "CANCELLED", checkinDeadline: null,
   resource: { id: "3", name: "Study room", kind: "ROOM", location: "Library" },

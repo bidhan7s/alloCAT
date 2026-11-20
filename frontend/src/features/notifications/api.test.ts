@@ -5,7 +5,7 @@ import { getNotifications, markNotificationRead } from "./api";
 
 describe("notification requests", () => {
   it.each([0, 20])("reads page offset %s using the authenticated request and cancellation signal", async offset => {
-    const result = { items: [], limit: 20, offset, hasMore: false };
+    const result = { items: [], limit: 20, offset, hasMore: false, hasUnread: false };
     const request = vi.fn<ApiRequest>().mockResolvedValue(result);
     const signal = new AbortController().signal;
 
@@ -14,7 +14,7 @@ describe("notification requests", () => {
   });
 
   it("starts at the first page by default", async () => {
-    const request = vi.fn<ApiRequest>().mockResolvedValue({});
+    const request = vi.fn<ApiRequest>().mockResolvedValue({ hasUnread: false });
     const signal = new AbortController().signal;
     await getNotifications(request as ApiRequest, signal);
     expect(request).toHaveBeenCalledExactlyOnceWith("/v1/notifications?limit=20&offset=0", { signal });
@@ -38,5 +38,12 @@ describe("notification requests", () => {
     await expect(getNotifications(request as ApiRequest, new AbortController().signal)).rejects.toBe(error);
     await expect(markNotificationRead(request as ApiRequest, "42")).rejects.toBe(error);
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([null, {}, { hasUnread: "false" }])("rejects a missing or invalid server unread status: %j", async result => {
+    const request = vi.fn<ApiRequest>().mockResolvedValue(result);
+    await expect(getNotifications(request as ApiRequest, new AbortController().signal)).rejects.toMatchObject({
+      code: "INVALID_RESPONSE", status: 0,
+    });
   });
 });

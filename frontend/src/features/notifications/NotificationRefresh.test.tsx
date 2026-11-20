@@ -9,7 +9,7 @@ import { setAccessToken } from "../../lib/session";
 describe.each(["student", "administrator"] as const)("%s notification refresh", role => {
   const profile = { id: "1", name: "Alex", email: "alex@example.com", role };
   const notice = { id: "42", eventId: "17", eventType: "BOOKING_CONFIRMED", payload: {}, createdAt: "2026-11-19T15:00:00Z", readAt: null };
-  const page = (items = [notice]) => ({ items, limit: 20, offset: 0, hasMore: false });
+  const page = (items = [notice]) => ({ items, limit: 20, offset: 0, hasMore: false, hasUnread: items.some(item => item.readAt === null) });
   const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
   function token(value = "test-token") {
     return json({ accessToken: value, tokenType: "bearer", expiresIn: 1800 });

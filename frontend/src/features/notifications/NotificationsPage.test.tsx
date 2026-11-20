@@ -13,7 +13,7 @@ const notice: NotificationItem = {
   payload: { reservationId: "17", startTime: "2026-11-20T15:00:00Z", endTime: "2026-11-20T16:00:00Z" },
   createdAt: "2026-11-19T15:00:00Z", readAt: null,
 };
-const page = (items: NotificationItem[] = [], hasMore = false, offset = 0) => ({ items, hasMore, offset, limit: 20 });
+const page = (items: NotificationItem[] = [], hasMore = false, offset = 0) => ({ items, hasMore, offset, limit: 20, hasUnread: items.some(item => item.readAt === null) });
 function auth(request: ApiRequest, role: "student" | "administrator" | "anonymous" = "student", id = "1"): AuthState {
   return {
     user: role === "anonymous" ? null : { id, name: "User", email: "user@example.com", role },

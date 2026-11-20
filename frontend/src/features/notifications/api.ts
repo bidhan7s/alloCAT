@@ -1,4 +1,4 @@
-import type { ApiRequest } from "../../api";
+import { ApiError, type ApiRequest } from "../../api";
 
 export interface NotificationItem {
   id: string;
@@ -14,16 +14,19 @@ export interface NotificationsResponse {
   limit: number;
   offset: number;
   hasMore: boolean;
-  // SCRUM-95 currently omits this field. Missing means unknown, not all read.
-  hasUnread?: boolean;
+  hasUnread: boolean;
 }
 
-export function getNotifications(
+export async function getNotifications(
   request: ApiRequest,
   signal: AbortSignal,
   offset = 0,
 ): Promise<NotificationsResponse> {
-  return request<NotificationsResponse>(`/v1/notifications?limit=20&offset=${offset}`, { signal });
+  const result = await request<NotificationsResponse>(`/v1/notifications?limit=20&offset=${offset}`, { signal });
+  if (!result || typeof result.hasUnread !== "boolean") {
+    throw new ApiError(0, "INVALID_RESPONSE", "Notifications could not be checked. Please try again.");
+  }
+  return result;
 }
 
 export function markNotificationRead(

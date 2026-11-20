@@ -36,7 +36,7 @@ function AlertsSession() {
       try {
         const result = await getNotifications(request, controller.signal);
         if (controller.signal.aborted || revision !== readRevision) return;
-        updateUnread(typeof result.hasUnread === "boolean" ? result.hasUnread : null);
+        updateUnread(result.hasUnread);
         // IDs stay strings in API responses because they can exceed JavaScript's
         // safe integer range. The first successful page establishes the baseline.
         const ids = result.items.map(item => BigInt(item.id));
