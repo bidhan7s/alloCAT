@@ -24,7 +24,7 @@ class WorkerTests(unittest.TestCase):
     def test_cleanup_failure_does_not_skip_remote_work(self):
         from sqlalchemy.exc import OperationalError
 
-        def poll(factory, *, process_offers):
+        def poll(factory, *, process_offers, process_notifications):
             process_offers()
         with patch.object(worker, "get_settings", return_value=Mock()), \
                 patch.object(worker, "run_offer_cleanup_pass", side_effect=OperationalError("", {}, Exception())), \
@@ -39,7 +39,7 @@ class WorkerTests(unittest.TestCase):
         from sqlalchemy.exc import OperationalError
 
         self.terminal_delivery.side_effect = OperationalError("", {}, Exception())
-        def poll(factory, *, process_offers):
+        def poll(factory, *, process_offers, process_notifications):
             process_offers()
         with patch.object(worker, "get_settings", return_value=Mock()), \
                 patch.object(worker, "run_offer_cleanup_pass"), \
@@ -56,7 +56,7 @@ class WorkerTests(unittest.TestCase):
             entered.set()
             assert release.wait(timeout=5)
         self.terminal_delivery.side_effect = slow_delivery
-        def poll(factory, *, process_offers):
+        def poll(factory, *, process_offers, process_notifications):
             try:
                 process_offers()
                 self.assertTrue(entered.wait(timeout=3))
