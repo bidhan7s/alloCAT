@@ -69,7 +69,8 @@ def main():
     unit_env = {**base_env, "DATABASE_URL": str_url(url),
                 "BACKEND_INTERNAL_TOKEN": backend_token, "WAITLIST_INTERNAL_TOKEN": waitlist_token,
                 "MIGRATION_TEST_DATABASE_URL": str_url(url)}
-    run(["-m", "pytest", "tests", "-q"], SERVICE, unit_env, timeout=300)
+    # The suite also starts real peers/replicas and checks restart recovery.
+    run(["-m", "pytest", "tests", "-q"], SERVICE, unit_env, timeout=1200)
 
     engine = create_engine(url, isolation_level="AUTOCOMMIT")
     try:
