@@ -3,10 +3,11 @@
 Public demo URL is [https://allocat.35.225.223.14.sslip.io](https://allocat.35.225.223.14.sslip.io).
 
 The November 20, 2026 deployment record identifies `892bc9b` as the application
-revision deployed from a tracked Git archive. Commit `8bef812` versions the
-previously deployed HTTPS and startup configuration. The recorded application
-deployment predates that commit, and there is no record here of a release from
-`8bef812`.
+revision deployed from a tracked Git archive. It remains the live application
+revision. Commit `2c232fc` versions the previously deployed HTTPS and startup
+configuration. The narrow candidate includes SCRUM-105 (`cc2c1be`) and the
+rebased SCRUM-109 commits. The local rehearsal is recorded below. The candidate
+still awaits hosted deployment.
 
 ## Host and billing
 
@@ -92,7 +93,7 @@ the Compose service names `db` and `reservation-db`. The optional
 2. Extract the approved tracked application archive into
    `/home/allocatdeploy/allocat-demo`. Verify that `compose.production.yml`,
    `compose.demo.yml`, and `Caddyfile` are in that directory and the Caddyfile
-   uses the current hostname. For an archive predating `8bef812`, supply the
+   uses the current hostname. For an archive predating `2c232fc`, supply the
    reviewed HTTPS files and systemd unit separately. Provision `production.env`
    privately with the required variables.
 3. On the VM, use this helper in the operator shell for the commands below.
@@ -130,20 +131,162 @@ exits so systemd can run `compose stop` on shutdown. Its stop timeout is
 
 ## Release or update
 
-1. Review the approved revision and migrations. Create a tracked source archive
+Before changing the live deployment, successfully rehearse the upgrade and
+coordinated rollback from the saved source release using disposable copies of
+both databases. Use a separate Compose project, private test configuration,
+and isolated host or network with test-only ingress. Record the migration,
+retained-data, API, worker, and HTTPS results for both directions. Repeat the
+rehearsal if the approved candidate changes.
+
+1. Verify and record the full deployed source revision and the approved
+   candidate revision on the operator's machine. Prepare the candidate archive
    with `git archive --format=tar --output=allocat-demo.tar <approved-revision>`
-   and extract it into a separate release directory. Record the revision and
-   archive checksum. Review runtime image tags or digests for reproducibility.
-2. Take and verify the paired database backups below. Leave the systemd unit
-   stopped while updating. Put the approved application files in the fixed working
-   directory, preserving the private environment, the current hostname in the
-   Caddyfile, and the existing Compose project and volumes. If the reviewed unit
-   changes, install the updated unit and reload systemd as in initial setup.
-3. From the fixed working directory, run `demo_compose config --quiet` and
-   `demo_compose build`. Run `sudo systemctl start allocat-demo` to bring up the
-   release, then check service status, Compose status, and the public HTTPS
-   smoke checks. Record the actual deployed revision and results. For rollback,
-   use a schema-compatible revision or a verified backup and restore plan.
+   and extract it into a separate release directory. Record both archive checksums
+   and retain the verified source archive and its matching Compose overlay,
+   Caddyfile, and systemd unit. The live `892bc9b` archive predates the tracked
+   ingress and unit files.
+2. Set a maintenance window and block client access. Reserve loopback access
+   for the operator. In one shell on the host, use the `demo_compose` helper
+   from the fixed working directory. Before pausing writes, record known demo
+   account, resource, waitlist, and booking IDs, states, and time windows for
+   the read checks. Follow the paired backup
+   procedure below. Confirm that Caddy (`demo-https`),
+   `reservation-worker`, and all other application services are stopped before
+   taking the dumps. Keep the systemd unit stopped during migration and
+   verification. In the protected backup directory, record the full source and
+   candidate revisions supplied in `source_revision` and `candidate_revision`.
+
+   ```sh
+   test -n "$source_revision" && test -n "$candidate_revision" &&
+     test -n "$backup_dir" && test -d "$backup_dir" &&
+     printf '%s\n' "$source_revision" > "$backup_dir/source-ref" &&
+     printf '%s\n' "$candidate_revision" > "$backup_dir/candidate-ref"
+   ```
+3. Put the reviewed candidate files in `/home/allocatdeploy/allocat-demo` and
+   keep the private `production.env`, the current hostname, and project
+   `allocat-demo`. Preserve `backend_postgres_data`, `reservation_postgres_data`,
+   `demo_caddy_data`, and `demo_caddy_config`. If the reviewed unit changes,
+   install it and reload systemd while the unit is still stopped.
+4. Start only the loopback gateway and its dependencies. Compose waits for the
+   Backend database, runs `backend-migrate`, then runs `waitlist-migrate` on that
+   shared database. `reservation-migrate` runs independently after the separate
+   Reservation database is healthy. The dependent APIs and gateway wait for
+   their migration and health conditions. Neither Caddy nor the worker is a
+   gateway dependency.
+
+   ```sh
+   demo_compose config --quiet &&
+     demo_compose build &&
+     demo_compose up -d --wait --wait-timeout 240 gateway &&
+     demo_compose ps -a backend-migrate waitlist-migrate reservation-migrate demo-https reservation-worker
+   ```
+
+### Verify the gated stack
+
+Require all three migration jobs to have exited successfully. Confirm Caddy
+and the worker are still stopped. On the SCRUM-105 candidate, run the read-only
+shared-database checker from the release directory inside the Backend migration
+image. It checks `alembic_version` and `waitlist_alembic_version` independently.
+
+```sh
+demo_compose run --rm --no-deps -v "$PWD:/repo:ro" -w /repo backend-migrate \
+  python ci/check_shared_migration_heads.py
+```
+
+Verify that `current` matches `heads` for each owning migration image below.
+Use these commands for the source release during rollback as well. The original
+`892bc9b` archive does not include the shared-database checker.
+
+```sh
+demo_compose run --rm --no-deps backend-migrate python -m alembic -c /app/alembic.ini current &&
+  demo_compose run --rm --no-deps backend-migrate python -m alembic -c /app/alembic.ini heads &&
+  demo_compose run --rm --no-deps waitlist-migrate python -m alembic current &&
+  demo_compose run --rm --no-deps waitlist-migrate python -m alembic heads &&
+  demo_compose run --rm --no-deps reservation-migrate python -m alembic current &&
+  demo_compose run --rm --no-deps reservation-migrate python -m alembic heads
+```
+
+Run `capture_baseline "$backup_dir/verification"` using the helper below.
+Compare retained row counts and selected records with the backup baseline
+before creating the smoke booking. Compare the recorded revisions with the
+expected heads for the release being verified. Use the loopback gateway for
+the API checks.
+
+```sh
+gateway_address=$(demo_compose port gateway 80) &&
+  test -n "$gateway_address" &&
+  export GATEWAY_URL="http://$gateway_address"
+```
+
+- Authenticate as an authorized test user. Check the retained account, catalog
+  resource, waitlist entry, and booking history against the pre-update record
+  IDs, state, and time window. Use `/api/v1/users/me`, `/api/v1/resources`,
+  `/api/v1/waitlist/me`, and `/api/v1/reservations` for those reads.
+- Use a dedicated student and a free test resource for the authenticated smoke
+  flow. For the same future slot, require `isAvailable=true` from both
+  `/api/v1/resources` and `/api/v1/resources/availability` before the booking.
+  Require `201 CONFIRMED` from `POST /api/v1/reservations` and the new booking in
+  `GET /api/v1/reservations`. Query both catalog endpoints again with
+  `availableOnly=false` and require `isAvailable=false` for that resource.
+  Keep credentials out of verification logs. The scripted flow is in the
+  [SCRUM-105 release guidance](SCRUM-104-deployment-guide.md#scrum-105-update-and-rollback).
+
+### Resume the service
+
+After migration, retained-record, and loopback API checks pass, start
+`allocat-demo` through systemd to start the worker and Caddy and return the full
+stack to service management. Use the same verified files and images. The full
+Compose startup can rerun the migration jobs against heads already verified.
+Keep the maintenance gate in place while confirming successful startup, the
+running worker, and HTTPS and HTTP redirect behavior for the expected hostname.
+Then reopen client access and record the deployed revision and results.
+
+```sh
+sudo systemctl start allocat-demo &&
+  sudo systemctl status allocat-demo &&
+  demo_compose ps -a backend-migrate waitlist-migrate reservation-migrate demo-https reservation-worker
+```
+
+### Coordinated rollback
+
+If verification fails, keep clients blocked. Stop the systemd unit and stop the
+Compose project explicitly to cover services started outside systemd. Confirm
+that Caddy, the worker, and application services are stopped. Keep all four
+named volumes. Check the recorded source and candidate revisions and verify
+both dump checksums before replacing either database.
+
+```sh
+sudo systemctl stop allocat-demo &&
+  demo_compose stop &&
+  test -n "$backup_dir" &&
+  cat "$backup_dir/source-ref" "$backup_dir/candidate-ref" &&
+  (cd "$backup_dir" && sha256sum -c SHA256SUMS)
+```
+
+Verify the saved archive checksum and restore the application revision recorded
+in `source-ref` with the matching private configuration, ingress files, and unit.
+Keep the same deployment path, project, and volumes. Reload systemd if the unit
+was replaced. Start only `db` and `reservation-db`, recreate their application
+databases under their original roles, and restore the matching pair of dumps.
+This replaces post-backup writes, including the candidate smoke booking.
+Confirm the target project, database names, and approved recovery point first.
+
+```sh
+demo_compose up -d --wait --wait-timeout 120 db reservation-db &&
+  demo_compose exec -T db sh -ec 'dropdb -U "$POSTGRES_USER" --if-exists --force "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" -T template0 "$POSTGRES_DB"' &&
+  demo_compose exec -T reservation-db sh -ec 'dropdb -U "$POSTGRES_USER" --if-exists --force "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" -T template0 "$POSTGRES_DB"' &&
+  demo_compose exec -T db sh -ec 'exec pg_restore --single-transaction -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$backup_dir/backend.dump" &&
+  demo_compose exec -T reservation-db sh -ec 'exec pg_restore --single-transaction -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$backup_dir/reservation.dump"
+```
+
+Stop if either restore fails. With the saved release, repeat the targeted
+gateway build and startup, then verify all three histories with its owning
+migration images. Compare the restored baseline files and read-only API results
+with the pre-update records before running the booking and catalog smoke flow.
+Follow [Resume the service](#resume-the-service) only after the rollback checks
+pass.
+If using a new operator shell, restore `backup_dir` and the helper definitions
+from the same release procedure before running the rollback commands.
 
 ## Restart or stop
 
@@ -159,25 +302,51 @@ volumes. Keep the volumes in place when stopping or updating the stack.
 ## Back up and restore
 
 Take a paired backup before a release or trial expiry. During a maintenance
-window, stop the service to quiesce application writes, including the worker.
-Start only the two databases, then write a custom-format dump of each to a
-protected directory. Run the commands in order and stop if any fails.
+window, stop the systemd unit and the Compose stack to quiesce all application
+writes. Start only the two database services. Run the commands in order and
+stop if any fails.
 
 ```sh
 umask 077
 backup_dir=$(mktemp -d "$HOME/allocat-backup.XXXXXXXX") &&
   sudo systemctl stop allocat-demo &&
+  demo_compose stop &&
   demo_compose up -d --wait --wait-timeout 120 db reservation-db &&
+  demo_compose ps -a demo-https reservation-worker gateway backend reservation waitlist
+```
+
+Confirm the listed services are stopped. Record read-only row counts and all
+three migration versions in the same quiesced state as the dumps. The Backend
+dump includes both Backend and Waitlist data and their migration histories.
+
+```sh
+capture_baseline() {
+  demo_compose exec -T db sh -ec 'exec psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -Atc "$1"' sh \
+    'SELECT (SELECT version_num FROM alembic_version), (SELECT version_num FROM waitlist_alembic_version), (SELECT count(*) FROM users), (SELECT count(*) FROM resources), (SELECT count(*) FROM waitlist_entries)' \
+    > "$1-backend.txt" &&
+  demo_compose exec -T reservation-db sh -ec 'exec psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -Atc "$1"' sh \
+    'SELECT (SELECT version_num FROM alembic_version), (SELECT count(*) FROM reservations), (SELECT count(*) FROM resource_allocations)' \
+    > "$1-reservation.txt"
+}
+
+capture_baseline "$backup_dir/before" &&
   demo_compose exec -T db sh -ec 'exec pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
     > "$backup_dir/backend.dump" &&
   demo_compose exec -T reservation-db sh -ec 'exec pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
-    > "$backup_dir/reservation.dump"
+    > "$backup_dir/reservation.dump" &&
+  test -s "$backup_dir/backend.dump" && test -s "$backup_dir/reservation.dump" &&
+  demo_compose exec -T db pg_restore --list < "$backup_dir/backend.dump" > /dev/null &&
+  demo_compose exec -T reservation-db pg_restore --list < "$backup_dir/reservation.dump" > /dev/null &&
+  (cd "$backup_dir" && sha256sum backend.dump reservation.dump > SHA256SUMS && sha256sum -c SHA256SUMS)
 ```
 
-Verify both dumps using the restore check below. Transfer them using `scp` over
-authorized SSH and keep the pair, revision, and date in protected off-host
-storage. Retain the matching private configuration separately. If this is a
-backup-only window, run `sudo systemctl start allocat-demo` to resume service.
+Verify both dumps using the restore check below. For a release, add the source
+and candidate revision records from step 2 before transferring the backup set.
+Use `scp` over authorized SSH and keep the pair, `SHA256SUMS`, baseline,
+revisions, and date in protected off-host storage. Retain the matching private
+configuration separately. If this is a backup-only window, run
+`sudo systemctl start allocat-demo` to resume the same release. For an update,
+keep the unit stopped and proceed with the gated gateway startup.
 
 For a restore check, point `backup_dir` at the paired dumps and use a fresh
 disposable project name. Start only the database services so the target
@@ -190,7 +359,8 @@ restore_compose() {
     -f compose.production.yml -f compose.demo.yml "$@"
 }
 
-restore_compose up -d --wait --wait-timeout 120 db reservation-db &&
+(cd "$backup_dir" && sha256sum -c SHA256SUMS) &&
+  restore_compose up -d --wait --wait-timeout 120 db reservation-db &&
   restore_compose exec -T db sh -ec 'exec pg_restore --single-transaction -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
     < "$backup_dir/backend.dump" &&
   restore_compose exec -T reservation-db sh -ec 'exec pg_restore --single-transaction -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
@@ -253,13 +423,107 @@ the user's Mac and the demo VM. These are reports from that deployment session.
 - Compared this guide's runtime variables and Compose invocations with the
   committed configuration. The runbook commands were reviewed locally.
 
+## Local upgrade and rollback rehearsal
+
+On November 20, 2026, the release and rollback checks passed on local Docker
+Desktop (Linux ARM64, Compose v5.4.0). The harness extracted `git archive`
+outputs for baseline `892bc9b` and candidate `ba18bf0` into temporary directories
+outside the checkout. The candidate archive included SCRUM-105 and both rebased
+SCRUM-109 commits. The harness supplied the versioned overlay and Caddyfile
+separately for the older baseline archive. Both projects used generated test
+credentials and bound only to `127.0.0.1`.
+
+| Project | Gateway port | Caddy test port | Purpose |
+| --- | --- | --- | --- |
+| `allocat-109-f3eqwtm5-seed` | 43129 | 30795 | Seed the baseline and take both backups |
+| `allocat-109-f3eqwtm5-copy` | 23028 | 27686 | Restore the pair, upgrade, and roll back |
+
+The following excerpts use `dc` for the harness's `docker --context
+desktop-linux compose` invocation with its generated `--env-file`, unique `-p`,
+production and demo Compose files, and loopback-only overlay. Redirections go to
+and from its temporary backup directory.
+
+```sh
+# Build the selected source and start the gated stack.
+dc build
+dc up -d --wait --wait-timeout 180 gateway
+
+# Quiesce the source project, then start only its database services.
+dc stop
+dc up -d --wait --wait-timeout 180 db reservation-db
+dc exec -T db sh -ec 'exec pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$backup_dir/backend.dump"
+dc exec -T reservation-db sh -ec 'exec pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$backup_dir/reservation.dump"
+```
+
+The harness ran `pg_restore --list` against both dumps and recorded SHA-256
+hashes for the pair. It verified both hashes before each restore.
+
+| Disposable dump | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `backend.dump` | 36317 | `8508f060335979f668c66d20d728b81f44eb892e183fb3bdbf8ef66892676cf7` |
+| `reservation.dump` | 46493 | `e83120b6f209d0f19b43c97fa0aea25dcdd8d337caa1b7eb5dd2c1c606e494b0` |
+
+The restored project used `pg_restore --single-transaction` for each database.
+For rollback, the harness stopped the candidate, selected the baseline source,
+then ran `dropdb --if-exists --force` and `createdb -T template0` in each
+disposable database service before restoring the same pair. Builds and the
+gateway-only start above ran from each selected source. The candidate's shared
+database checker ran from its source mounted read-only into `backend-migrate`.
+
+```sh
+dc run --rm --no-deps -v "$PWD:/repo:ro" -w /repo backend-migrate \
+  python ci/check_shared_migration_heads.py
+dc run --rm --no-deps backend-migrate python -m alembic -c /app/alembic.ini current
+dc run --rm --no-deps backend-migrate python -m alembic -c /app/alembic.ini heads
+dc run --rm --no-deps waitlist-migrate python -m alembic current
+dc run --rm --no-deps waitlist-migrate python -m alembic heads
+dc run --rm --no-deps reservation-migrate python -m alembic current
+dc run --rm --no-deps reservation-migrate python -m alembic heads
+```
+
+- **Migrations.** All three jobs exited zero and `current` matched `heads`
+  after the baseline, restored-source, candidate, and rollback gated starts.
+  The heads were `0002_reservations_allocations`, `0002_waitlist_operations`,
+  and `0004_offer_leave_marker`. The candidate also passed the SCRUM-105
+  shared-database checker. Caddy and the worker were stopped during each
+  gated check. These revisions share the same migration heads.
+- **Retained records and APIs.** The copied databases matched the original
+  snapshot of three fictional users, two resources, one waitlist entry, two
+  reservations and two allocations. After the candidate update and after
+  rollback, both students could authenticate through nginx. The harness
+  matched identities, waitlist state, and retained booking history, and
+  confirmed the retained room slot was unavailable. In each phase, a new
+  booking returned `201 CONFIRMED` and appeared in history. Both
+  `/api/v1/resources` and `/api/v1/resources/availability` returned
+  `isAvailable=true` before the new booking and `false` afterward. The
+  candidate-only booking was absent immediately after rollback, before the
+  separate rollback smoke booking.
+- **Worker and ingress.** After the gated checks, `dc up -d --wait
+  --wait-timeout 180` started each full stack. The independent worker ran
+  `python -m app.worker`, and Caddy returned HTTP 200 for `/login` over
+  loopback. On the explicit stop before rollback, Docker reported worker exit
+  137 with `OOMKilled=false`. This confirms startup in each phase and leaves
+  graceful worker shutdown unverified.
+- **Harness and cleanup.** The first pass stopped after baseline migrations
+  because the harness passed an unsupported argument to `Path.open`. The
+  corrected pass started from clean projects. Cleanup used `dc down --volumes
+  --rmi local` for just those two projects. Their containers, networks,
+  volumes, and project images were confirmed removed.
+
+The rehearsal used representative fictional data and a local HTTP-only
+Caddyfile with automatic HTTPS disabled. It exercised the Compose startup
+command used by the unit. Hosted systemd, public DNS and TLS, and phone scanning
+remain outside this run. The live deployment remains at `892bc9b`. The historical
+hosted deployment evidence above is unchanged.
+
 ## Remaining acceptance checks
 
 - [ ] Open the demo URL from another device and confirm access.
 - [ ] Verify real-phone camera permission, capture, and scanning of a physical
   QR code through the check-in flow. The recorded QR payload only exercised the
   application path after a code is supplied.
-- [ ] Reconcile the deployed demo and its evidence with SCRUM-105.
-- [ ] Resolve the retained-data requirement. This deployment started with fresh
-  demo data. Reboot persistence and restoring these demo backups do not verify
-  a legacy data import or a retained-data cutover.
+- [ ] Verify retention against the intended hosted demo records during the
+  approved release. The local rehearsal used fictional records. The live
+  deployment started with fresh demo data. SCRUM-105's release procedure
+  excludes old demo bookings. Any separately required legacy import needs its
+  own approval and verification.
