@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
+import { apiBaseUrl } from "../../api";
 import App from "../../App";
 import { AuthContext, type AuthState } from "../auth/context";
 import { AuthProvider } from "../auth/AuthProvider";
@@ -21,12 +22,15 @@ const entry: WaitlistEntry = {
 const selectedPath = waitlistLink("3", "Study Room", entry.desiredStart, entry.desiredEnd);
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
+const offersPath = "/v1/reservations/offers";
+
 function mount(request: (path: string, options?: RequestInit) => Promise<unknown>, path = selectedPath,
   access: "page" | "student" | "administrator" | "anonymous" = "page") {
   const auth: AuthState = {
     user: access === "anonymous" ? null : { ...profile, role: access === "administrator" ? "administrator" : "student" },
     status: access === "anonymous" ? "anonymous" : "authenticated", message: "",
-    request: async <T,>(url: string, options?: RequestInit) => await request(url, options) as T,
+    request: async <T,>(url: string, options?: RequestInit) =>
+      (url === offersPath ? { items: [] } : await request(url, options)) as T,
     signIn: vi.fn(), retryUser: vi.fn(), signOut: vi.fn(),
   };
   return render(<MemoryRouter initialEntries={[path]}><AuthContext.Provider value={auth}>
@@ -107,7 +111,7 @@ it("retries failed list loads and marks retained positions stale on failed refre
   expect(screen.queryByText("No active waitlist entries.")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Retry loading waitlists" }));
   await screen.findByText("Waiting · Position 2");
-  fireEvent.click(screen.getByRole("button", { name: "Refresh positions" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Refresh (positions|waitlists)$/ }));
   await screen.findByText(/Entries and positions below may be out of date/);
   expect(screen.getByText("Waiting · Position 2")).toBeTruthy();
 });
@@ -185,25 +189,28 @@ it("shows the student navigation and empty page", async () => {
 });
 
 it.each([503, 401, 403, 0])("handles an authenticated waitlist response %s", async status => {
-  const fetch = vi.fn().mockResolvedValueOnce(json({ accessToken: "test-token", expiresIn: 1800, tokenType: "bearer" }))
-    .mockResolvedValueOnce(json(profile));
-  if (status === 0) fetch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
-  else fetch.mockResolvedValueOnce(json({ detail: { code: status === 503 ? "BACKEND_UNAVAILABLE" : "REQUEST_REJECTED", message: "Try again" } }, status));
-  fetch.mockResolvedValue(json({ items: [] }));
-  vi.stubGlobal("fetch", fetch);
+  const waitlistsFetch = vi.fn();
+  if (status === 0) waitlistsFetch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  else waitlistsFetch.mockResolvedValueOnce(json({ detail: { code: status === 503 ? "BACKEND_UNAVAILABLE" : "REQUEST_REJECTED", message: "Try again" } }, status));
+  waitlistsFetch.mockResolvedValue(json({ items: [] }));
+  vi.stubGlobal("fetch", async (url: string, options?: RequestInit) => {
+    if (url === `${apiBaseUrl}/v1/auth/login`) return json({ accessToken: "test-token", expiresIn: 1800, tokenType: "bearer" });
+    if (url === `${apiBaseUrl}/v1/users/me`) return json(profile);
+    if (url === `${apiBaseUrl}/v1/waitlists`) return waitlistsFetch(url, options);
+    return json({ items: [] });
+  });
   render(<MemoryRouter initialEntries={["/my-waitlists"]}><AuthProvider><App /></AuthProvider></MemoryRouter>);
   fireEvent.change(screen.getByLabelText("Email"), { target: { value: profile.email } });
   fireEvent.change(screen.getByLabelText("Password", { exact: true }), { target: { value: "test password phrase" } });
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
-  expect(fetch.mock.calls[2][0]).toBe("/api/v1/waitlists");
-  expect(new Headers(fetch.mock.calls[2][1].headers).get("Authorization")).toBe("Bearer test-token");
+  await waitFor(() => expect(waitlistsFetch).toHaveBeenCalledTimes(1));
+  expect(new Headers(waitlistsFetch.mock.calls[0][1].headers).get("Authorization")).toBe("Bearer test-token");
   if (status !== 401) {
     await screen.findByText(status === 403 ? /Try again/ : /temporarily unavailable/);
     expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry loading waitlists" }));
     await screen.findByText("No active waitlist entries.");
-    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(waitlistsFetch).toHaveBeenCalledTimes(2);
   } else {
     await screen.findByRole("heading", { name: "Sign in" });
     expect(screen.queryByRole("heading", { name: "My Waitlists" })).toBeNull();
@@ -259,7 +266,8 @@ it("discards a late private response after switching accounts", async () => {
     .mockResolvedValue({ items: [] });
   const auth: AuthState = {
     user: profile, status: "authenticated", message: "", signIn: vi.fn(), retryUser: vi.fn(), signOut: vi.fn(),
-    request: async <T,>(path: string, options?: RequestInit) => await request(path, options) as T,
+    request: async <T,>(path: string, options?: RequestInit) =>
+      (path === offersPath ? { items: [] } : await request(path, options)) as T,
   };
   const view = render(<MemoryRouter><AuthContext.Provider value={auth}><MyWaitlistsPage /></AuthContext.Provider></MemoryRouter>);
   await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
