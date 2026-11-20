@@ -1,0 +1,3 @@
+allocat.35.225.223.14.sslip.io {
+    reverse_proxy gateway:81
+}
