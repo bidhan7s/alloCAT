@@ -50,7 +50,9 @@ def test_empty_list(api):
     client, _ = api
     response = client.get("/api/v1/notifications")
     assert response.status_code == 200
-    assert response.json() == {"items": [], "limit": 20, "offset": 0, "hasMore": False}
+    assert response.json() == {
+        "items": [], "limit": 20, "offset": 0, "hasMore": False, "hasUnread": False,
+    }
     assert response.headers["cache-control"] == "no-store"
 
 
@@ -79,6 +81,33 @@ def test_list_uses_owner_and_stable_newest_order_with_pagination(api, db):
     assert [item["id"] for item in last["items"]] == [str(first)]
     assert last["hasMore"] is False
     assert last["offset"] == 2
+
+
+@pytest.mark.parametrize("role", ["student", "administrator"])
+def test_unread_status_covers_all_pages_and_refreshes_after_mark_read(api, db, role):
+    client, account = api
+    account["role"] = role
+    unread_id = save(db)
+    read_id = save(db, event_id=121, read_at=CREATED + timedelta(minutes=1))
+    first = client.get("/api/v1/notifications?limit=1").json()
+    assert [item["id"] for item in first["items"]] == [str(read_id)]
+    assert first["items"][0]["readAt"] is not None
+    assert first["hasUnread"] is True
+    beyond = client.get("/api/v1/notifications?limit=1&offset=99").json()
+    assert beyond["items"] == [] and beyond["hasUnread"] is True
+    assert client.patch(f"/api/v1/notifications/{unread_id}/read").status_code == 200
+    assert client.get("/api/v1/notifications?limit=1").json()["hasUnread"] is False
+
+
+@pytest.mark.parametrize("role", ["student", "administrator"])
+def test_other_accounts_unread_notifications_do_not_affect_status(api, db, role):
+    client, account = api
+    account["role"] = role
+    save(db, read_at=CREATED + timedelta(minutes=1))
+    save(db, user_id=8)
+    result = client.get("/api/v1/notifications?userId=8").json()
+    assert result["hasUnread"] is False
+    assert len(result["items"]) == 1
 
 
 @pytest.mark.parametrize("role", ["student", "administrator"])

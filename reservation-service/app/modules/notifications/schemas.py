@@ -27,6 +27,7 @@ class NotificationsResponse(BaseModel):
     limit: int
     offset: int
     has_more: bool
+    has_unread: bool
 
 
 def notification_item(notification: Notification) -> NotificationItem:

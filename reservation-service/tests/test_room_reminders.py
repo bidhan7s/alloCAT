@@ -56,7 +56,8 @@ def test_reminder_payload_and_repeated_passes(room):
             "reservationId": str(reservation_id), "resourceId": "77",
             "startTime": START.isoformat(), "checkinDeadline": DEADLINE.isoformat(),
         }
-        assert len(list_notifications(db, 7, limit=20, offset=0).items) == 1
+        result = list_notifications(db, 7, limit=20, offset=0)
+        assert len(result.items) == 1 and result.has_unread is True
         assert mark_notification_read(db, 7, notice.id).read_at is not None
 
 
@@ -113,7 +114,8 @@ def test_stored_reminder_is_hidden_at_deadline(room, monkeypatch):
     assert reminders.run_room_reminder_pass(factory) == 1
     monkeypatch.setattr(service, "reminder_is_visible", lambda _: reminder_is_visible(DEADLINE))
     with factory() as db:
-        assert list_notifications(db, 7, limit=1, offset=0).items == []
+        result = list_notifications(db, 7, limit=1, offset=0)
+        assert result.items == [] and result.has_unread is False
         assert db.scalar(select(Notification)) is not None
 
 
