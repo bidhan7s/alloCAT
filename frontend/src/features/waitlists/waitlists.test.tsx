@@ -9,6 +9,7 @@ import { ApiError } from "../auth/api";
 import { formatDateTime, formatTimeRange } from "../reservations/format";
 import { setAccessToken } from "../../lib/session";
 import { MyWaitlistsPage } from "./MyWaitlistsPage";
+import { WaitlistOfferSession } from "./WaitlistOfferSession";
 import { waitlistLink, type PersonalOffers, type WaitlistEntry } from "./api";
 
 const profile = { id: "7", name: "Alex", email: "alex@example.com", role: "student" as const };
@@ -34,15 +35,17 @@ const offer = {
 function mount(request: (path: string, options?: RequestInit) => Promise<unknown>, path = selectedPath,
   access: "page" | "student" | "administrator" | "anonymous" = "page",
   offerRequest: (path: string, options?: RequestInit) => Promise<PersonalOffers> = async () => ({ items: [] })) {
+  const lookupResource = path.startsWith("/my-waitlists") ? async () => null : request;
   const auth: AuthState = {
     user: access === "anonymous" ? null : { ...profile, role: access === "administrator" ? "administrator" : "student" },
     status: access === "anonymous" ? "anonymous" : "authenticated", message: "",
     request: async <T,>(url: string, options?: RequestInit) =>
-      await (url === offersPath ? offerRequest : request)(url, options) as T,
+      (url.startsWith("/v1/resources/") ? await lookupResource(url) :
+        await (url === offersPath ? offerRequest : request)(url, options)) as T,
     signIn: vi.fn(), retryUser: vi.fn(), signOut: vi.fn(),
   };
   return render(<MemoryRouter initialEntries={[path]}><AuthContext.Provider value={auth}>
-    {access === "page" ? <MyWaitlistsPage /> : <App />}
+    {access === "page" ? <WaitlistOfferSession userId={auth.user?.id}><MyWaitlistsPage /></WaitlistOfferSession> : <App />}
   </AuthContext.Provider></MemoryRouter>);
 }
 
@@ -99,8 +102,8 @@ it("labels an offer whose deadline has passed at render time", async () => {
   await screen.findByText("Offer expired · Position 1");
   expect(screen.getByText("Expired at")).toBeTruthy();
   expect(screen.queryByText("Expires at")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Accept offer" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Decline offer" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Accept offer for / })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Decline offer for / })).toBeNull();
 });
 
 it.each([
@@ -114,12 +117,12 @@ it.each([
   const offerRequest = vi.fn().mockResolvedValueOnce({ items: [offer] }).mockResolvedValueOnce({ items: [] });
   mount(request, "/my-waitlists", "page", offerRequest);
 
-  const button = await screen.findByRole("button", { name: `${label} offer` });
+  const button = await screen.findByRole("button", { name: new RegExp(`^${label} offer for `) });
   const otherLeave = screen.getByRole("button", { name: `Leave waitlist for resource 3, entry ${entry.id}` }) as HTMLButtonElement;
   fireEvent.click(button);
-  expect((screen.getByRole("button", { name: busy }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: new RegExp(`^${busy.slice(0, -3)}`) }) as HTMLButtonElement).disabled).toBe(true);
   expect(otherLeave.disabled).toBe(true);
-  const otherAction = screen.getByRole("button", { name: label === "Accept" ? "Decline offer" : "Accept offer" }) as HTMLButtonElement;
+  const otherAction = screen.getByRole("button", { name: label === "Accept" ? /^Decline offer for / : /^Accept offer for / }) as HTMLButtonElement;
   expect(otherAction.disabled).toBe(true);
   fireEvent.click(button);
   fireEvent.click(otherLeave);
@@ -132,7 +135,7 @@ it.each([
   await waitFor(() => expect(otherLeave.disabled).toBe(false));
   expect(request).toHaveBeenCalledTimes(3);
   expect(offerRequest).toHaveBeenCalledTimes(2);
-  expect(screen.queryByRole("button", { name: "Accept offer" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Accept offer for / })).toBeNull();
   const reservations = screen.queryByRole("link", { name: "View My Reservations" });
   expect(reservations?.getAttribute("href")).toBe(endpoint === "claim" ? "/my-reservations" : undefined);
 });
@@ -141,13 +144,13 @@ it("rechecks expiry on click before posting from an idle page", async () => {
   const request = vi.fn().mockResolvedValue({ items: [offeredEntry] });
   const offerRequest = vi.fn().mockResolvedValueOnce({ items: [offer] }).mockResolvedValueOnce({ items: [] });
   mount(request, "/my-waitlists", "page", offerRequest);
-  const button = await screen.findByRole("button", { name: "Accept offer" });
+  const button = await screen.findByRole("button", { name: /^Accept offer for / });
   vi.spyOn(Date, "now").mockReturnValue(Date.parse(offer.expiresAt));
 
   fireEvent.click(button);
 
   await screen.findByText("This offer has expired.");
-  await screen.findByText("Offer details are unavailable.");
+  await screen.findByText("Offer expired · Position 1");
   expect(request.mock.calls.every(([path]) => path === "/v1/waitlists")).toBe(true);
   expect(offerRequest).toHaveBeenCalledTimes(2);
 });
@@ -160,11 +163,11 @@ it("allows retry after an outage and refreshes after a stale offer response", as
   const offerRequest = vi.fn().mockResolvedValueOnce({ items: [offer] }).mockResolvedValueOnce({ items: [] });
   mount(request, "/my-waitlists", "page", offerRequest);
 
-  fireEvent.click(await screen.findByRole("button", { name: "Accept offer" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Accept offer for / }));
   await screen.findByText(/couldn’t confirm your offer action/);
   expect(screen.queryByRole("link", { name: "View My Reservations" })).toBeNull();
   expect(offerRequest).toHaveBeenCalledTimes(1);
-  fireEvent.click(await screen.findByRole("button", { name: "Accept offer" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Accept offer for / }));
 
   await screen.findByText("This offer has expired.");
   await screen.findByText("No active waitlist entries.");
@@ -181,12 +184,12 @@ it("ignores an acceptance that completes after switching accounts", async () => 
   const auth: AuthState = {
     user: profile, status: "authenticated", message: "", signIn: vi.fn(), retryUser: vi.fn(), signOut: vi.fn(), request,
   };
-  const view = render(<MemoryRouter><AuthContext.Provider value={auth}><MyWaitlistsPage /></AuthContext.Provider></MemoryRouter>);
-  fireEvent.click(await screen.findByRole("button", { name: "Accept offer" }));
-  await screen.findByRole("button", { name: "Accepting..." });
+  const view = render(<MemoryRouter><AuthContext.Provider value={auth}><WaitlistOfferSession userId={auth.user?.id}><MyWaitlistsPage /></WaitlistOfferSession></AuthContext.Provider></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: /^Accept offer for / }));
+  await screen.findByRole("button", { name: /^Accepting/ });
 
   const nextRequest = vi.fn().mockResolvedValue({ items: [] });
-  view.rerender(<MemoryRouter><AuthContext.Provider value={{ ...auth, user: { ...profile, id: "8" }, request: nextRequest }}><MyWaitlistsPage /></AuthContext.Provider></MemoryRouter>);
+  view.rerender(<MemoryRouter><AuthContext.Provider value={{ ...auth, user: { ...profile, id: "8" }, request: nextRequest }}><WaitlistOfferSession userId="8"><MyWaitlistsPage /></WaitlistOfferSession></AuthContext.Provider></MemoryRouter>);
   await screen.findByText("No active waitlist entries.");
   await act(async () => finish({ id: "77", status: "CONFIRMED" }));
   expect(screen.queryByText(/Your reservation is confirmed/)).toBeNull();
@@ -415,10 +418,10 @@ it("discards a late private response after switching accounts", async () => {
     request: async <T,>(path: string, options?: RequestInit) =>
       await (path === offersPath ? offerRequest : request)(path, options) as T,
   };
-  const view = render(<MemoryRouter><AuthContext.Provider value={auth}><MyWaitlistsPage /></AuthContext.Provider></MemoryRouter>);
+  const view = render(<MemoryRouter><AuthContext.Provider value={auth}><WaitlistOfferSession userId={auth.user?.id}><MyWaitlistsPage /></WaitlistOfferSession></AuthContext.Provider></MemoryRouter>);
   await waitFor(() => expect(offerRequest).toHaveBeenCalledTimes(1));
   const oldOfferSignal = offerRequest.mock.calls[0][1].signal as AbortSignal;
-  view.rerender(<MemoryRouter><AuthContext.Provider value={{ ...auth, user: { ...profile, id: "8" } }}><MyWaitlistsPage /></AuthContext.Provider></MemoryRouter>);
+  view.rerender(<MemoryRouter><AuthContext.Provider value={{ ...auth, user: { ...profile, id: "8" } }}><WaitlistOfferSession userId="8"><MyWaitlistsPage /></WaitlistOfferSession></AuthContext.Provider></MemoryRouter>);
   await screen.findByText("Offer details are unavailable.");
   expect(oldOfferSignal.aborted).toBe(true);
   await act(async () => {

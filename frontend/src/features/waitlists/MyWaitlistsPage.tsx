@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { ApiError } from "../auth/api";
 import { useAuth } from "../auth/context";
 import { formatDateTime, formatTimeRange } from "../reservations/format";
+import type { BrowseResource } from "../resources/browseTypes";
 import {
   acceptOffer, declineOffer, joinWaitlist, leaveWaitlist, listPendingOffers, listWaitlists,
   type JoinWaitlistInput, type PendingOffer, type PersonalOffers, type PersonalWaitlists, type WaitlistEntry,
 } from "./api";
 import { JoinWaitlistForm } from "./JoinWaitlistForm";
+import { useWaitlistOfferSession } from "./offerSession";
+import { useOfferDeadlines } from "./useOfferDeadlines";
 
 export function MyWaitlistsPage() {
   const { user } = useAuth();
@@ -33,6 +36,7 @@ function errorMessage(error: unknown, offerAction = false) {
 
 function WaitlistsContent() {
   const { user, request } = useAuth();
+  const { resolved, resolveEntry } = useWaitlistOfferSession();
   const [params] = useSearchParams();
   const client = useQueryClient();
   const queryKey = ["personal-waitlists", user?.id];
@@ -42,13 +46,27 @@ function WaitlistsContent() {
     queryKey: offersKey,
     queryFn: ({ signal }) => listPendingOffers(request, signal),
   });
-  const offersByEntryId = new Map(offers.data?.items.map(offer => [offer.waitlistEntryId, offer]));
-  const now = Date.now();
+  const entries = (query.data?.items ?? []).filter(entry => !resolved.has(entry.id));
+  const { currentOffers, expiredOffers } = useOfferDeadlines(entries, offers.data?.items);
+  const resourceIds = Array.from(new Set(entries.filter(entry => entry.status === "OFFERED").map(entry => entry.resourceId)));
+  const resources = useQueries({ queries: resourceIds.map(id => ({
+    queryKey: ["waitlist-resource", id],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      request<Pick<BrowseResource, "name">>(`/v1/resources/${encodeURIComponent(id)}`, { signal }),
+    staleTime: 60_000,
+  })) });
+  const resourceNames = new Map(resourceIds.map((id, i) => [id, resources[i].data?.name || `Resource ${id}`]));
   const [pending, setPending] = useState<PendingAction | null>(null);
   const pendingRef = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const [notice, setNotice] = useState<{ text: string; accepted?: true } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; accepted?: true; focusFrom?: HTMLButtonElement } | null>(null);
+  const confirmation = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (notice?.focusFrom && (document.activeElement === notice.focusFrom || document.activeElement === document.body)) {
+      confirmation.current?.focus();
+    }
+  }, [notice]);
   const [failure, setFailure] = useState<{ error: unknown; offerAction: boolean } | null>(null);
   const resourceParam = params.get("resourceId") ?? "";
   const resourceId = /^[1-9]\d*$/.test(resourceParam) ? Number(resourceParam) : NaN;
@@ -98,7 +116,8 @@ function WaitlistsContent() {
     });
   }
 
-  function respondToOffer(kind: "accept" | "decline", offer: PendingOffer) {
+  function respondToOffer(kind: "accept" | "decline", offer: PendingOffer, trigger: HTMLButtonElement) {
+    const focusFrom = document.activeElement === trigger ? trigger : undefined;
     return runAction({ kind, entryId: offer.waitlistEntryId }, async () => {
       if (Date.parse(offer.expiresAt) <= Date.now()) {
         throw new ApiError(409, "OFFER_EXPIRED", "This offer has expired.");
@@ -107,14 +126,17 @@ function WaitlistsContent() {
       else await declineOffer(request, offer.offerId);
       if (!mounted.current) return;
 
+      // Reservation has confirmed success. Waitlist may still return this entry
+      // while its copy catches up, even when the page is opened again.
+      resolveEntry(offer.waitlistEntryId);
+      setNotice(kind === "accept"
+        ? { text: "Offer accepted. Your reservation is confirmed.", accepted: true, focusFrom }
+        : { text: "Offer declined.", focusFrom });
       await client.cancelQueries({ queryKey: offersKey });
       if (!mounted.current) return;
       client.setQueryData<PersonalOffers>(offersKey, old => old && ({
         items: old.items.filter(item => item.offerId !== offer.offerId),
       }));
-      setNotice(kind === "accept"
-        ? { text: "Offer accepted. Your reservation is confirmed.", accepted: true }
-        : { text: "Offer declined." });
       await refreshLists();
     });
   }
@@ -124,7 +146,7 @@ function WaitlistsContent() {
       <h1 id="waitlists-title">My Waitlists</h1>
       <p>Your active entries and positions for each exact resource and time interval.</p>
     </header>
-    <p role="status" aria-live="polite">{notice?.text}{notice?.accepted && <> <Link to="/my-reservations">View My Reservations</Link></>}</p>
+    <p ref={confirmation} tabIndex={-1} role="status" aria-live="polite">{notice?.text}{notice?.accepted && <> <Link to="/my-reservations">View My Reservations</Link></>}</p>
     {failure !== null && <div role="alert" className="error-alert">
       <p>{errorMessage(failure.error, failure.offerAction)}</p>
       {failure.error instanceof ApiError && failure.error.code === "RESOURCE_ALREADY_AVAILABLE" && selected &&
@@ -133,7 +155,7 @@ function WaitlistsContent() {
     {selected ? <JoinWaitlistForm key={`${resourceParam}:${params.get("desiredStart")}:${params.get("desiredEnd")}`}
       resourceId={resourceId} resourceName={resourceName}
       initialStart={params.get("desiredStart") ?? undefined} initialEnd={params.get("desiredEnd") ?? undefined}
-      entries={query.data?.items ?? []} busy={pending !== null}
+      entries={entries} busy={pending !== null}
       onJoin={(input: JoinWaitlistInput) => change({ kind: "join" }, () => joinWaitlist(request, input))} /> :
       <div className="welcome-card"><p>{resourceParam ? "Choose a valid resource from the catalog to join a waitlist." : "Choose a resource to join its waitlist."}</p>
         <Link to="/resources">Browse catalog</Link></div>}
@@ -153,19 +175,22 @@ function WaitlistsContent() {
       <button className="button secondary-button" type="button" disabled={offers.isFetching}
         onClick={() => void offers.refetch()}>Retry loading offers</button>
     </div>}
-    {query.isSuccess && query.data.items.length === 0 && <p className="empty-state">No active waitlist entries.</p>}
-    {query.data && query.data.items.length > 0 && <>
+    {query.data && entries.length === 0 && <p className="empty-state">No active waitlist entries.</p>}
+    {entries.length > 0 && <>
       <p className="muted">Times are in your local timezone. Refresh to see the latest positions and offers.</p>
       <ul className="space-y-4" aria-label="Your waitlists">
-        {query.data.items.map(entry => {
+        {entries.map(entry => {
           const offered = entry.status === "OFFERED";
-          const offer = offered ? offersByEntryId.get(entry.id) : undefined;
-          const expired = offer && Date.parse(offer.expiresAt) <= now;
+          const expiredOffer = expiredOffers.get(entry.id);
+          const offer = offered ? currentOffers.get(entry.id) ?? expiredOffer : undefined;
+          const expired = expiredOffer !== undefined;
           const label = expired ? "Offer expired" : offered ? "Offered" : "Waiting";
           const pendingKind = pending && "entryId" in pending && pending.entryId === entry.id ? pending.kind : null;
+          const name = resourceNames.get(entry.resourceId) ?? `Resource ${entry.resourceId}`;
+          const actionTarget = offer ? `${name}, ${formatTimeRange(offer.startTime, offer.endTime)}` : name;
 
           return <li key={entry.id} className="welcome-card space-y-3">
-            <h3 className="text-lg font-semibold"><Link to={`/resources/${encodeURIComponent(entry.resourceId)}`}>Resource {entry.resourceId}</Link></h3>
+            <h3 className="text-lg font-semibold"><Link to={`/resources/${encodeURIComponent(entry.resourceId)}`}>{name}</Link></h3>
             <p>Requested time <time dateTime={entry.desiredStart}>{formatTimeRange(entry.desiredStart, entry.desiredEnd)}</time></p>
             <p>{label} · {entry.position === null ? "Position unavailable" : `Position ${entry.position}`}</p>
             {offer && <dl className="grid grid-cols-[8rem_1fr] gap-y-2">
@@ -179,11 +204,13 @@ function WaitlistsContent() {
             <div className="flex flex-wrap items-center gap-3">
               {offer && !expired && <>
                 <button className="button primary-button w-auto! mt-0!" type="button" disabled={pending !== null}
-                  onClick={() => void respondToOffer("accept", offer)}>
+                  aria-label={`${pendingKind === "accept" ? "Accepting..." : "Accept offer"} for ${actionTarget}`}
+                  onClick={event => void respondToOffer("accept", offer, event.currentTarget)}>
                   {pendingKind === "accept" ? "Accepting..." : "Accept offer"}
                 </button>
                 <button className="button secondary-button" type="button" disabled={pending !== null}
-                  onClick={() => void respondToOffer("decline", offer)}>
+                  aria-label={`${pendingKind === "decline" ? "Declining..." : "Decline offer"} for ${actionTarget}`}
+                  onClick={event => void respondToOffer("decline", offer, event.currentTarget)}>
                   {pendingKind === "decline" ? "Declining..." : "Decline offer"}
                 </button>
               </>}
