@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { apiBaseUrl } from "../../api";
 import App from "../../App";
@@ -49,7 +50,7 @@ function mount(request: (path: string, options?: RequestInit) => Promise<unknown
   </AuthContext.Provider></MemoryRouter>);
 }
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it("loads own active entries with exact times, statuses, positions and string IDs", async () => {
   const request = vi.fn().mockResolvedValue({ items: [entry, offeredEntry] });
@@ -104,6 +105,95 @@ it("labels an offer whose deadline has passed at render time", async () => {
   expect(screen.queryByText("Expires at")).toBeNull();
   expect(screen.queryByRole("button", { name: /^Accept offer for / })).toBeNull();
   expect(screen.queryByRole("button", { name: /^Decline offer for / })).toBeNull();
+});
+
+it("expires each offer at its own deadline without another request or user action", async () => {
+  vi.useFakeTimers();
+  const firstDeadline = Date.now() + 10_000;
+  const secondEntry = { ...offeredEntry, id: "23", resourceId: "4" };
+  const first = { ...offer, expiresAt: new Date(firstDeadline).toISOString() };
+  const second = {
+    ...offer, waitlistEntryId: secondEntry.id, offerId: "43",
+    expiresAt: new Date(firstDeadline + 10_000).toISOString(),
+  };
+  const request = vi.fn().mockResolvedValue({ items: [offeredEntry, secondEntry] });
+  const offerRequest = vi.fn().mockResolvedValue({ items: [first, second] });
+  mount(request, "/my-waitlists", "page", offerRequest);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  const [firstRow, secondRow] = screen.getAllByRole("listitem");
+  expect(within(firstRow).getByRole("button", { name: /^Accept offer/ })).toBeTruthy();
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(9_999); });
+  expect(within(firstRow).getByText("Offer expired · Position 1")).toBeTruthy();
+  expect(within(firstRow).queryByRole("button", { name: /^(Accept|Decline) offer/ })).toBeNull();
+  expect(within(secondRow).getByRole("button", { name: /^Decline offer/ })).toBeTruthy();
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(within(secondRow).getByText("Offer expired · Position 1")).toBeTruthy();
+  expect(within(secondRow).queryByRole("button", { name: /^(Accept|Decline) offer/ })).toBeNull();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(offerRequest).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["Accept", "claim", "Offer accepted. Your reservation is confirmed."],
+  ["Decline", "decline", "Offer declined."],
+] as const)("uses the keyboard to %s the named offer and hides the resolved row across stale reads", async (action, endpoint, message) => {
+  const user = userEvent.setup();
+  const secondEntry = { ...offeredEntry, id: "23", resourceId: "4" };
+  const secondOffer = { ...offer, waitlistEntryId: secondEntry.id, offerId: "43" };
+  const newEntry = { ...offeredEntry, id: "24", status: "WAITING" };
+  let refreshCount = 0;
+  let finish!: () => void;
+  const actionRequest = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  const request: AuthState["request"] = async <T,>(path: string, options?: RequestInit) => {
+    if (options?.method === "POST") {
+      await actionRequest();
+      expect(path).toBe(`${offersPath}/${offer.offerId}/${endpoint}`);
+      return { id: "77" } as T;
+    }
+    if (path === "/v1/resources/3") return { name: "Oak Room" } as T;
+    if (path === "/v1/resources/4") return { name: "Elm Room" } as T;
+    if (path === offersPath) return { items: [offer, secondOffer] } as T;
+    // Return the old row even after the action, including when the page
+    // mounts again. A later response also contains a distinct new entry.
+    refreshCount += 1;
+    return { items: refreshCount >= 3 ? [offeredEntry, secondEntry, newEntry] : [offeredEntry, secondEntry] } as T;
+  };
+  const auth: AuthState = {
+    user: profile, status: "authenticated", message: "", signIn: vi.fn(), retryUser: vi.fn(), signOut: vi.fn(), request,
+  };
+  render(<MemoryRouter initialEntries={["/my-waitlists"]}><AuthContext.Provider value={auth}>
+    <WaitlistOfferSession userId={profile.id}><Routes>
+      <Route path="/my-waitlists" element={<><MyWaitlistsPage /><Link to="/my-reservations">Go to reservations</Link></>} />
+      <Route path="/my-reservations" element={<Link to="/my-waitlists">Back to waitlists</Link>} />
+    </Routes></WaitlistOfferSession>
+  </AuthContext.Provider></MemoryRouter>);
+
+  const button = await screen.findByRole("button", { name: new RegExp(`^${action} offer for Oak Room`) });
+  await screen.findByRole("button", { name: new RegExp(`^${action} offer for Elm Room`) });
+  for (let tab = 0; document.activeElement !== button && tab < 12; tab++) await user.tab();
+  expect(document.activeElement).toBe(button);
+  await user.keyboard("{Enter}");
+  expect(actionRequest).toHaveBeenCalledTimes(1);
+  await act(async () => finish());
+  const notice = await screen.findByText(message);
+  await waitFor(() => expect(document.activeElement).toBe(notice));
+  expect(screen.queryByRole("link", { name: "Oak Room" })).toBeNull();
+  expect(screen.queryByRole("button", { name: `Leave waitlist for resource 3, entry ${offeredEntry.id}` })).toBeNull();
+  await waitFor(() => expect(refreshCount).toBe(2));
+  expect(screen.getByRole("button", { name: new RegExp(`^${action} offer for Elm Room`) })).toBeTruthy();
+
+  if (action === "Accept") {
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "View My Reservations" }));
+    await user.keyboard("{Enter}");
+  } else {
+    await user.click(screen.getByRole("link", { name: "Go to reservations" }));
+  }
+  await user.click(await screen.findByRole("link", { name: "Back to waitlists" }));
+  await screen.findByRole("button", { name: `Leave waitlist for resource 3, entry ${newEntry.id}` });
+  expect(screen.queryByRole("button", { name: `Leave waitlist for resource 3, entry ${offeredEntry.id}` })).toBeNull();
 });
 
 it.each([
