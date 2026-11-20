@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 from sqlalchemy.exc import DisconnectionError
 
 from app.models import Offer, ResourceAllocation
@@ -185,7 +185,8 @@ def test_public_decline_requires_authentication():
         app.dependency_overrides = previous
 
 
-def test_public_decline_auth_and_response(context, pending):
+@pytest.mark.parametrize("session_timezone", ["UTC", "America/Chicago"])
+def test_public_decline_auth_and_response(context, pending, session_timezone):
     from app.auth import get_current_account
     from app.accounts import CurrentAccount
     from app.core.db import get_db
@@ -200,6 +201,10 @@ def test_public_decline_auth_and_response(context, pending):
         db.commit()
     def database():
         with context.factory() as db:
+            db.execute(
+                text("SELECT set_config('TimeZone', :timezone, true)"),
+                {"timezone": session_timezone},
+            )
             yield db
     previous = app.dependency_overrides.copy()
     try:
@@ -210,8 +215,12 @@ def test_public_decline_auth_and_response(context, pending):
             app.dependency_overrides[get_current_account] = lambda: CurrentAccount(id="7", role="student", status="ACTIVE")
             first = client.post(url)
             assert first.status_code == 200, first.text
-            assert first.json()["status"] == "DECLINED"
-            assert client.post(url).json() == first.json()
+            body = first.json()
+            assert body["status"] == "DECLINED"
+            assert datetime.fromisoformat(body["closedAt"]).utcoffset() == timedelta(0)
+            replay = client.post(url)
+            assert replay.status_code == 200, replay.text
+            assert replay.json() == body
             assert first.headers["Cache-Control"] == "no-store"
             assert client.post("/api/v1/reservations/offers/0/decline").status_code == 422
     finally:

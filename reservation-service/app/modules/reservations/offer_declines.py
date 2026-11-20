@@ -35,7 +35,10 @@ def _decline_once(
     if offer.status == "DECLINED":
         if offer.closed_at is None:
             raise RuntimeError("Declined offer has no closure timestamp")
-        return {"id": str(offer.id), "status": "DECLINED", "closedAt": offer.closed_at.isoformat()}
+        return {
+            "id": str(offer.id), "status": "DECLINED",
+            "closedAt": offer.closed_at.astimezone(UTC).isoformat(),
+        }
     if offer.status != "PENDING":
         raise reservation_error(409, "OFFER_NOT_DECLINABLE", "This offer cannot be declined.")
     if offer.leave_requested_at is not None:
@@ -47,7 +50,7 @@ def _decline_once(
         db, operation, attempt, offer, now,
         status="DECLINED", close_reason="RECIPIENT_DECLINED",
     )
-    return {"id": str(offer.id), "status": "DECLINED", "closedAt": now.isoformat()}
+    return {"id": str(offer.id), "status": "DECLINED", "closedAt": now.astimezone(UTC).isoformat()}
 
 
 def decline_offer(
