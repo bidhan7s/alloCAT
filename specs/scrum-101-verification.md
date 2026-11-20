@@ -10,6 +10,9 @@ The [room check-in contract](scrum-67-room-check-in-api.md) resolves the PRD's
 earlier boundary question: first check-in is strictly before the deadline;
 no-show release is eligible at the deadline.
 
+The post-rebase results at the end of this document supersede the initial
+run's skipped SCRUM-89 module and unverified CI orchestration.
+
 ## Added coverage
 
 `reservation-service/tests/test_reservation_rules_live.py` uses the existing
@@ -90,9 +93,9 @@ decline/expiry cleanup, enable production claims, exercise browser UI, or certif
 hosted deployment. Normal claim rollout still requires the retained-offer
 reconciliation described in SCRUM-88.
 
-## Local verification — November 20, 2026
+## Initial local verification — November 20, 2026
 
-| Check | Final result |
+| Check | Initial result |
 | --- | --- |
 | New SCRUM-101 live suite | **17 passed**, no skips; 499.30 seconds. |
 | Existing Reservation regression suite | **598 passed, 1 skipped**; 504.96 seconds. |
@@ -118,3 +121,46 @@ the full CI orchestration command, and browser/frontend checks were not run;
 the CI verifier's timeout adjustment was checked by Ruff and inspection. The
 default application configuration, private environment files and development
 database were not changed.
+
+## Post-rebase verification — November 20, 2026
+
+The task branch has been rebased onto `origin/dev`. SCRUM-89's Reservation
+closure caller is now present alongside SCRUM-100's Waitlist receivers, so the
+earlier import/feature skip is not an acceptable final integration result.
+The full CI verifier and Backend/Waitlist regressions passed against isolated
+PostgreSQL storage:
+
+| Check | Post-rebase result |
+| --- | --- |
+| Full Reservation suite through the CI verifier | **725 passed**, zero skips; 905.50 seconds. Includes all 17 SCRUM-101 live cases and all 8 SCRUM-89 live closure/retained-state/claim-protection cases. |
+| Backend full suite | **581 passed**, zero skips; 158.99 seconds. |
+| Waitlist full suite | **524 passed**, zero skips; 80.22 seconds. |
+| CI authenticated HTTP smoke checks | **9 passed**, zero skips; 121.809 seconds. Uses Backend, two Reservation processes, Waitlist and the worker. |
+| Complete `python reservation-service/ci/verify.py` orchestration | Passed with exit code **0**, including unit/integration tests, fresh migrations, fictional seed data, peer startup, worker-driven queue release, smoke checks and application-process cleanup. |
+| Ruff across Backend, Waitlist, Reservation application/tests and CI verifier | Passed. |
+
+The current result is **1,839 passing tests with zero skips**. The 17 SCRUM-101
+and 8 SCRUM-89 cases are included in the 725 Reservation tests, not counted
+again. Each of the three Pytest suites reported the existing Starlette/AnyIO
+deprecation warning; there were no test failures.
+
+The CI verifier ran locally using the existing Python 3.12 environment and a
+dedicated `reservation_ci` database on the disposable loopback PostgreSQL server
+with UTC sessions. It created fresh `backend_integration` and
+`reservations_integration` databases, migrated them and started actual service
+processes. Native Pytest used an isolated `.runtime/` base directory and disabled
+the inaccessible cache provider through `PYTEST_ADDOPTS`. The verifier completed
+within the existing 20-minute service-suite allowance. Its application processes
+and the disposable PostgreSQL server were stopped after verification.
+
+No application, test or migration fix was required after this rebase. Only this
+verification record was updated. Private configuration, development databases and normal
+application routing were not changed. Hosted Bitbucket Pipelines and browser
+checks were not run locally; publication and PR review remain separate steps.
+
+The HTTP race tests synchronize request starts with a barrier, which does not
+by itself guarantee overlapping database critical sections. The existing
+account-limit regressions explicitly observe an ungranted advisory lock in
+`pg_locks` before releasing the holding transaction. Check-in/no-show regressions
+similarly observe a blocked database session. Together these tests provide
+controlled lock-contention checks and real-service request coverage.
