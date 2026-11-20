@@ -75,7 +75,7 @@ def test_failure_after_insert_rolls_back_notice_and_pending_flag_then_recovers(b
 
     event.listen(engine, "after_cursor_execute", crash_after_insert)
     try:
-        assert run_booking_notification_pass(bookings) == 1
+        assert run_booking_notification_pass(bookings, clock=lambda: NOW) == 1
     finally:
         event.remove(engine, "after_cursor_execute", crash_after_insert)
     with bookings() as db:
@@ -83,9 +83,67 @@ def test_failure_after_insert_rolls_back_notice_and_pending_flag_then_recovers(b
         assert db.get(Reservation, second).booking_notification_pending is False
         assert db.scalar(select(func.count()).select_from(Notification)) == 1
         assert db.scalar(select(func.count()).select_from(Reservation)) == 2
-    assert run_booking_notification_pass(bookings) == 1
+    assert run_booking_notification_pass(bookings, clock=lambda: NOW + timedelta(seconds=60)) == 1
     with bookings() as db:
         assert db.scalar(select(func.count()).select_from(Notification)) == 2
+
+
+def test_failing_first_booking_does_not_starve_next_batch_and_retries_when_due(bookings):
+    first = book(bookings)
+    second = book(bookings, resource_id=2)
+    engine = bookings.kw["bind"]
+    attempts = 0
+
+    def fail_first(connection, cursor, statement, parameters, context, executemany):
+        nonlocal attempts
+        if statement.startswith("INSERT INTO notifications") and parameters["event_id"] == first:
+            attempts += 1
+            raise RuntimeError("persistent first-booking failure")
+
+    event.listen(engine, "after_cursor_execute", fail_first)
+    try:
+        assert run_booking_notification_pass(bookings, batch_size=1, clock=lambda: NOW) == 0
+        with bookings() as db:
+            assert db.get(Reservation, first).booking_notification_retry_at == NOW + timedelta(seconds=60)
+            assert db.scalar(select(func.count()).select_from(Notification)) == 0
+        # New sessions/passes must honor the persisted backoff, even with one slot.
+        for seconds, expected in ((1, 1), (30, 0), (59, 0), (60, 0), (61, 0)):
+            assert run_booking_notification_pass(
+                bookings, batch_size=1, clock=lambda: NOW + timedelta(seconds=seconds),
+            ) == expected
+        assert attempts == 2
+        with bookings() as db:
+            assert db.get(Reservation, second).booking_notification_pending is False
+            assert db.get(Reservation, first).booking_notification_pending is True
+            assert db.scalar(select(Notification.event_id)) == second
+    finally:
+        event.remove(engine, "after_cursor_execute", fail_first)
+
+    assert run_booking_notification_pass(
+        bookings, batch_size=1, clock=lambda: NOW + timedelta(seconds=120),
+    ) == 1
+    assert run_booking_notification_pass(bookings, clock=lambda: NOW + timedelta(seconds=120)) == 0
+    with bookings() as db:
+        assert db.get(Reservation, first).booking_notification_retry_at is None
+        assert db.scalar(select(func.count()).select_from(Notification)) == 2
+
+
+def test_retry_migration_roundtrip_preserves_pending_bookings(bookings, notification_storage):
+    reservation_id = book(bookings)
+    engine, migrate = notification_storage
+    migrate("downgrade", "0005_booking_notification_work")
+    try:
+        with engine.connect() as connection:
+            assert connection.scalar(text(
+                "SELECT booking_notification_pending FROM reservations WHERE id = :id"
+            ), {"id": reservation_id}) is True
+    finally:
+        migrate("upgrade", "head")
+    with bookings() as db:
+        reservation = db.get(Reservation, reservation_id)
+        assert reservation.booking_notification_pending is True
+        assert reservation.booking_notification_retry_at is None
+    assert run_booking_notification_pass(bookings) == 1
 
 
 def test_existing_notice_is_kept_and_pending_retry_is_completed(bookings):

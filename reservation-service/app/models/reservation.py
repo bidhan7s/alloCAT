@@ -53,6 +53,7 @@ class Reservation(Base):
     booking_notification_pending: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false")
     )
+    booking_notification_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Preserve the existing column even though offers are outside this task.
     offer_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

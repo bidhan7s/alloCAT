@@ -529,7 +529,7 @@ class LiveBackendIntegrationTests(LiveServiceTestCase):
             )).scalars())
             self.assertEqual(tables, {
                 "reservations", "resource_allocations", "check_ins", "alembic_version",
-                "queue_processing_operations", "queue_selection_attempts", "offers",
+                "queue_processing_operations", "queue_selection_attempts", "offers", "notifications",
             })
         with self.backend_db.connect() as connection:
             self.assertEqual(connection.scalar(text("SELECT count(*) FROM reservations")), 0)

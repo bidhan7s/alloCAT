@@ -11,7 +11,10 @@ class LivePersonalReservationsTests(backend_integration.LiveServiceTestCase):
     def records(self, reservation_id):
         with self.reservation_db.connect() as connection:
             reservation = connection.execute(text(
-                "SELECT * FROM reservations WHERE id = :id"
+                # Compare booking state, not asynchronously updated worker metadata.
+                "SELECT id, user_id, resource_id, start_time, end_time, status, "
+                "checkin_deadline, offer_id, cancelled_at, no_show_at, released_at, "
+                "completed_at, created_at FROM reservations WHERE id = :id"
             ), {"id": int(reservation_id)}).mappings().one()
             allocation = connection.execute(text(
                 "SELECT * FROM resource_allocations WHERE reservation_id = :id"
@@ -134,7 +137,9 @@ class LivePersonalReservationsTests(backend_integration.LiveServiceTestCase):
         def original_records():
             with self.reservation_db.connect() as connection:
                 reservation = connection.execute(text(
-                    "SELECT * FROM reservations WHERE id = :id"
+                    "SELECT id, user_id, resource_id, start_time, end_time, status, "
+                    "checkin_deadline, offer_id, cancelled_at, no_show_at, released_at, "
+                    "completed_at, created_at FROM reservations WHERE id = :id"
                 ), {"id": int(original_id)}).mappings().one()
                 allocation = connection.execute(text(
                     "SELECT * FROM resource_allocations WHERE reservation_id = :id"
