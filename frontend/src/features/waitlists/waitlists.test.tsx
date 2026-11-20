@@ -6,9 +6,10 @@ import App from "../../App";
 import { AuthContext, type AuthState } from "../auth/context";
 import { AuthProvider } from "../auth/AuthProvider";
 import { ApiError } from "../auth/api";
+import { formatDateTime, formatTimeRange } from "../reservations/format";
 import { setAccessToken } from "../../lib/session";
 import { MyWaitlistsPage } from "./MyWaitlistsPage";
-import { waitlistLink, type WaitlistEntry } from "./api";
+import { waitlistLink, type PersonalOffers, type WaitlistEntry } from "./api";
 
 const profile = { id: "7", name: "Alex", email: "alex@example.com", role: "student" as const };
 const tomorrow = new Date();
@@ -21,16 +22,23 @@ const entry: WaitlistEntry = {
 };
 const selectedPath = waitlistLink("3", "Study Room", entry.desiredStart, entry.desiredEnd);
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-
 const offersPath = "/v1/reservations/offers";
+const offeredEntry: WaitlistEntry = { ...entry, id: "22", status: "OFFERED", position: 1 };
+const offer = {
+  offerId: "9007199254740995", waitlistEntryId: offeredEntry.id,
+  startTime: new Date(tomorrow.getTime() + 900_000).toISOString(),
+  endTime: entry.desiredEnd,
+  expiresAt: new Date(tomorrow.getTime() + 1_200_000).toISOString(),
+};
 
 function mount(request: (path: string, options?: RequestInit) => Promise<unknown>, path = selectedPath,
-  access: "page" | "student" | "administrator" | "anonymous" = "page") {
+  access: "page" | "student" | "administrator" | "anonymous" = "page",
+  offerRequest: (path: string, options?: RequestInit) => Promise<PersonalOffers> = async () => ({ items: [] })) {
   const auth: AuthState = {
     user: access === "anonymous" ? null : { ...profile, role: access === "administrator" ? "administrator" : "student" },
     status: access === "anonymous" ? "anonymous" : "authenticated", message: "",
     request: async <T,>(url: string, options?: RequestInit) =>
-      (url === offersPath ? { items: [] } : await request(url, options)) as T,
+      await (url === offersPath ? offerRequest : request)(url, options) as T,
     signIn: vi.fn(), retryUser: vi.fn(), signOut: vi.fn(),
   };
   return render(<MemoryRouter initialEntries={[path]}><AuthContext.Provider value={auth}>
@@ -38,17 +46,152 @@ function mount(request: (path: string, options?: RequestInit) => Promise<unknown
   </AuthContext.Provider></MemoryRouter>);
 }
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it("loads own active entries with exact times, statuses, positions and string IDs", async () => {
-  const request = vi.fn().mockResolvedValue({ items: [entry, { ...entry, id: "22", status: "OFFERED", position: 1 }] });
-  mount(request, "/my-waitlists");
+  const request = vi.fn().mockResolvedValue({ items: [entry, offeredEntry] });
+  const offerRequest = vi.fn().mockResolvedValue({ items: [offer] });
+  mount(request, "/my-waitlists", "page", offerRequest);
   expect(screen.getByText("Loading waitlists...")).toBeTruthy();
   const list = await screen.findByRole("list", { name: "Your waitlists" });
   expect(within(list).getByText("Waiting · Position 2")).toBeTruthy();
   expect(within(list).getByText("Offered · Position 1")).toBeTruthy();
   expect(list.querySelector("time")?.getAttribute("datetime")).toBe(entry.desiredStart);
+  await within(list).findByText("Offered time");
+  const [waitingRow, offeredRow] = within(list).getAllByRole("listitem");
+  expect(within(waitingRow).queryByText("Offered time")).toBeNull();
+  const times = Array.from(offeredRow.querySelectorAll("time"));
+  expect(times.map(time => time.dateTime)).toEqual([
+    entry.desiredStart, offer.startTime, offer.expiresAt,
+  ]);
+  expect(times[1].textContent).toBe(formatTimeRange(offer.startTime, offer.endTime));
+  expect(times[2].textContent).toBe(formatDateTime(offer.expiresAt));
+  expect(within(offeredRow).getByText("Expires at")).toBeTruthy();
   expect(request).toHaveBeenCalledWith("/v1/waitlists", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  expect(offerRequest).toHaveBeenCalledWith(offersPath, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+});
+
+it("keeps entries visible when offers fail and refreshes both lists", async () => {
+  let reject!: (error: Error) => void;
+  const request = vi.fn().mockResolvedValue({ items: [offeredEntry] });
+  const offerRequest = vi.fn().mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }))
+    .mockResolvedValueOnce({ items: [offer] }).mockResolvedValueOnce({ items: [] });
+  mount(request, "/my-waitlists", "page", offerRequest);
+
+  await screen.findByText("Loading offer details...");
+  await act(async () => reject(new Error("Unavailable")));
+  await screen.findByText("Could not load your offer details.");
+  expect(screen.getByText("Offered · Position 1")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Retry loading offers" }));
+  await screen.findByText("Expires at");
+  expect(request).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole("button", { name: "Refresh waitlists" }));
+  await screen.findByText("Offer details are unavailable.");
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(offerRequest).toHaveBeenCalledTimes(3);
+});
+
+it("labels an offer whose deadline has passed at render time", async () => {
+  const request = vi.fn().mockResolvedValue({ items: [offeredEntry] });
+  const offerRequest = vi.fn().mockResolvedValue({ items: [{ ...offer, expiresAt: new Date(Date.now() - 1000).toISOString() }] });
+  mount(request, "/my-waitlists", "page", offerRequest);
+  await screen.findByText("Offer expired · Position 1");
+  expect(screen.getByText("Expired at")).toBeTruthy();
+  expect(screen.queryByText("Expires at")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Accept offer" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Decline offer" })).toBeNull();
+});
+
+it.each([
+  ["Accept", "claim", "Accepting...", "Offer accepted. Your reservation is confirmed."],
+  ["Decline", "decline", "Declining...", "Offer declined."],
+] as const)("sends %s once with the offer ID and blocks other rows", async (label, endpoint, busy, message) => {
+  let finish!: (value: object) => void;
+  const request = vi.fn().mockResolvedValueOnce({ items: [entry, offeredEntry] })
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ items: [entry] });
+  const offerRequest = vi.fn().mockResolvedValueOnce({ items: [offer] }).mockResolvedValueOnce({ items: [] });
+  mount(request, "/my-waitlists", "page", offerRequest);
+
+  const button = await screen.findByRole("button", { name: `${label} offer` });
+  const otherLeave = screen.getByRole("button", { name: `Leave waitlist for resource 3, entry ${entry.id}` }) as HTMLButtonElement;
+  fireEvent.click(button);
+  expect((screen.getByRole("button", { name: busy }) as HTMLButtonElement).disabled).toBe(true);
+  expect(otherLeave.disabled).toBe(true);
+  const otherAction = screen.getByRole("button", { name: label === "Accept" ? "Decline offer" : "Accept offer" }) as HTMLButtonElement;
+  expect(otherAction.disabled).toBe(true);
+  fireEvent.click(button);
+  fireEvent.click(otherLeave);
+  fireEvent.click(otherAction);
+  expect(request.mock.calls).toHaveLength(2);
+  expect(request.mock.calls[1]).toEqual([`${offersPath}/${offer.offerId}/${endpoint}`, { method: "POST" }]);
+
+  await act(async () => finish({ id: "77", status: endpoint === "claim" ? "CONFIRMED" : "DECLINED" }));
+  await screen.findByText(message);
+  await waitFor(() => expect(otherLeave.disabled).toBe(false));
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(offerRequest).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("button", { name: "Accept offer" })).toBeNull();
+  const reservations = screen.queryByRole("link", { name: "View My Reservations" });
+  expect(reservations?.getAttribute("href")).toBe(endpoint === "claim" ? "/my-reservations" : undefined);
+});
+
+it("rechecks expiry on click before posting from an idle page", async () => {
+  const request = vi.fn().mockResolvedValue({ items: [offeredEntry] });
+  const offerRequest = vi.fn().mockResolvedValueOnce({ items: [offer] }).mockResolvedValueOnce({ items: [] });
+  mount(request, "/my-waitlists", "page", offerRequest);
+  const button = await screen.findByRole("button", { name: "Accept offer" });
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse(offer.expiresAt));
+
+  fireEvent.click(button);
+
+  await screen.findByText("This offer has expired.");
+  await screen.findByText("Offer details are unavailable.");
+  expect(request.mock.calls.every(([path]) => path === "/v1/waitlists")).toBe(true);
+  expect(offerRequest).toHaveBeenCalledTimes(2);
+});
+
+it("allows retry after an outage and refreshes after a stale offer response", async () => {
+  const request = vi.fn().mockResolvedValueOnce({ items: [offeredEntry] })
+    .mockRejectedValueOnce(new ApiError(503, "CLAIM_COORDINATION_UNAVAILABLE", "Unavailable"))
+    .mockRejectedValueOnce(new ApiError(409, "OFFER_EXPIRED", "This offer has expired."))
+    .mockResolvedValueOnce({ items: [] });
+  const offerRequest = vi.fn().mockResolvedValueOnce({ items: [offer] }).mockResolvedValueOnce({ items: [] });
+  mount(request, "/my-waitlists", "page", offerRequest);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Accept offer" }));
+  await screen.findByText(/couldn’t confirm your offer action/);
+  expect(screen.queryByRole("link", { name: "View My Reservations" })).toBeNull();
+  expect(offerRequest).toHaveBeenCalledTimes(1);
+  fireEvent.click(await screen.findByRole("button", { name: "Accept offer" }));
+
+  await screen.findByText("This offer has expired.");
+  await screen.findByText("No active waitlist entries.");
+  expect(request.mock.calls[2]).toEqual(request.mock.calls[1]);
+  expect(offerRequest).toHaveBeenCalledTimes(2);
+});
+
+it("ignores an acceptance that completes after switching accounts", async () => {
+  let finish!: (value: object) => void;
+  const request: AuthState["request"] = async <T,>(path: string) => {
+    if (path.endsWith("/claim")) return await new Promise<object>(resolve => { finish = resolve; }) as T;
+    return { items: path === offersPath ? [offer] : [offeredEntry] } as T;
+  };
+  const auth: AuthState = {
+    user: profile, status: "authenticated", message: "", signIn: vi.fn(), retryUser: vi.fn(), signOut: vi.fn(), request,
+  };
+  const view = render(<MemoryRouter><AuthContext.Provider value={auth}><MyWaitlistsPage /></AuthContext.Provider></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: "Accept offer" }));
+  await screen.findByRole("button", { name: "Accepting..." });
+
+  const nextRequest = vi.fn().mockResolvedValue({ items: [] });
+  view.rerender(<MemoryRouter><AuthContext.Provider value={{ ...auth, user: { ...profile, id: "8" }, request: nextRequest }}><MyWaitlistsPage /></AuthContext.Provider></MemoryRouter>);
+  await screen.findByText("No active waitlist entries.");
+  await act(async () => finish({ id: "77", status: "CONFIRMED" }));
+  expect(screen.queryByText(/Your reservation is confirmed/)).toBeNull();
+  expect(screen.queryByRole("link", { name: "View My Reservations" })).toBeNull();
+  expect(nextRequest).toHaveBeenCalledTimes(2);
 });
 
 it("joins once while pending, uses the selected interval and refreshes positions", async () => {
@@ -111,7 +254,7 @@ it("retries failed list loads and marks retained positions stale on failed refre
   expect(screen.queryByText("No active waitlist entries.")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Retry loading waitlists" }));
   await screen.findByText("Waiting · Position 2");
-  fireEvent.click(screen.getByRole("button", { name: /^Refresh (positions|waitlists)$/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh waitlists" }));
   await screen.findByText(/Entries and positions below may be out of date/);
   expect(screen.getByText("Waiting · Position 2")).toBeTruthy();
 });
@@ -262,17 +405,26 @@ it("offers the requested interval after a booking conflict", async () => {
 
 it("discards a late private response after switching accounts", async () => {
   let resolve!: (value: { items: WaitlistEntry[] }) => void;
+  let resolveOffers!: (value: PersonalOffers) => void;
   const request = vi.fn().mockImplementationOnce(() => new Promise(done => { resolve = done; }))
+    .mockResolvedValue({ items: [offeredEntry] });
+  const offerRequest = vi.fn().mockImplementationOnce(() => new Promise(done => { resolveOffers = done; }))
     .mockResolvedValue({ items: [] });
   const auth: AuthState = {
     user: profile, status: "authenticated", message: "", signIn: vi.fn(), retryUser: vi.fn(), signOut: vi.fn(),
     request: async <T,>(path: string, options?: RequestInit) =>
-      (path === offersPath ? { items: [] } : await request(path, options)) as T,
+      await (path === offersPath ? offerRequest : request)(path, options) as T,
   };
   const view = render(<MemoryRouter><AuthContext.Provider value={auth}><MyWaitlistsPage /></AuthContext.Provider></MemoryRouter>);
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(offerRequest).toHaveBeenCalledTimes(1));
+  const oldOfferSignal = offerRequest.mock.calls[0][1].signal as AbortSignal;
   view.rerender(<MemoryRouter><AuthContext.Provider value={{ ...auth, user: { ...profile, id: "8" } }}><MyWaitlistsPage /></AuthContext.Provider></MemoryRouter>);
-  await screen.findByText("No active waitlist entries.");
-  await act(async () => resolve({ items: [entry] }));
+  await screen.findByText("Offer details are unavailable.");
+  expect(oldOfferSignal.aborted).toBe(true);
+  await act(async () => {
+    resolve({ items: [entry] });
+    resolveOffers({ items: [offer] });
+  });
   expect(screen.queryByText("Waiting · Position 2")).toBeNull();
+  expect(screen.queryByText("Offered time")).toBeNull();
 });
