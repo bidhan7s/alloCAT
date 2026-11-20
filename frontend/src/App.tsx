@@ -6,6 +6,7 @@ import { useAuth } from "./features/auth/context";
 import { RequireAccess } from "./features/auth/RequireAccess";
 import { BrowserNotifications } from "./features/notifications/BrowserNotifications";
 import { NotificationsPage } from "./features/notifications/NotificationsPage";
+import { OfferDetailsPage } from "./features/offers/OfferDetailsPage";
 import { MyReservationsPage } from "./features/reservations/MyReservationsPage";
 import { CheckInPage } from "./features/reservations/CheckInPage";
 import { ReservationPage } from "./features/reservations/ReservationPage";
@@ -34,6 +35,7 @@ export default function App() {
         <Route element={<RequireAccess roles={["student", "administrator"]} />}>
           <Route path="/my-reservations" element={<MyReservationsPage />} />
           <Route path="/notifications" element={<NotificationsPage />} />
+          <Route path="/offers/:offerId" element={<OfferDetailsPage />} />
         </Route>
         <Route element={<RequireAccess roles={["student"]} />}>
           <Route path="/my-waitlists" element={<MyWaitlistsPage />} />
