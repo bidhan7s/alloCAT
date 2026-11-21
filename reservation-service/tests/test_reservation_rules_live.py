@@ -361,8 +361,17 @@ with httpx.Client(trust_env=False) as client:
     assert result.returncode == 0, result.stderr
     with Session(state.reservation) as db:
         assert db.get(QueueSelectionAttempt, offer.selection_operation_id).reconciliation_status == "DONE"
-    # Only delivery bookkeeping changes; the booking, allocation and offer stay intact.
-    assert snapshot(state)[:-1] == before[:-1]
+    # Only the claimed attempt's delivery status and update timestamp may change.
+    after = snapshot(state)
+    assert after[:-1] == before[:-1]
+    expected_attempts = [dict(row._mapping) for row in before[-1]]
+    actual_attempts = [dict(row._mapping) for row in after[-1]]
+    for expected, actual in zip(expected_attempts, actual_attempts, strict=True):
+        if expected["operation_id"] == offer.selection_operation_id:
+            assert expected["reconciliation_status"] == "REQUIRED"
+            assert actual["updated_at"] > expected["updated_at"]
+            expected.update(reconciliation_status="DONE", updated_at=actual["updated_at"])
+    assert actual_attempts == expected_attempts
     assert remote(state)[0][0].status == "CLAIMED"
     assert_allocations(state, state.students[1][0], 1)
 
