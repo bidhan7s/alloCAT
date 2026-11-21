@@ -1,6 +1,9 @@
 # SCRUM-109 — Google Cloud demo deployment
 
-Public demo URL is [https://allocat.35.225.223.14.sslip.io](https://allocat.35.225.223.14.sslip.io).
+The configured public URL is
+[https://allocat.35.225.223.14.sslip.io](https://allocat.35.225.223.14.sslip.io).
+See [public access troubleshooting](#public-access-troubleshooting) for the
+direct-path failure and the verified temporary tunnel URL.
 
 The November 20, 2026 deployment record identifies `892bc9b` as the application
 revision deployed from a tracked Git archive. It remains the live application
@@ -145,11 +148,12 @@ rehearsal if the approved candidate changes.
    and retain the verified source archive and its matching Compose overlay,
    Caddyfile, and systemd unit. The live `892bc9b` archive predates the tracked
    ingress and unit files.
-2. Set a maintenance window and block client access. Reserve loopback access
-   for the operator. In one shell on the host, use the `demo_compose` helper
-   from the fixed working directory. Before pausing writes, record known demo
-   account, resource, waitlist, and booking IDs, states, and time windows for
-   the read checks. Follow the paired backup
+2. Set a maintenance window. Close and verify both public entry paths using
+   the [maintenance gate procedure](#close-both-public-entry-paths). Reserve
+   loopback access for the operator. In one shell on the host, use the
+   `demo_compose` helper from the fixed working directory. Before pausing
+   writes, record known demo account, resource, waitlist, and booking IDs,
+   states, and time windows for the read checks. Follow the paired backup
    procedure below. Confirm that Caddy (`demo-https`),
    `reservation-worker`, and all other application services are stopped before
    taking the dumps. Keep the systemd unit stopped during migration and
@@ -180,6 +184,37 @@ rehearsal if the approved candidate changes.
      demo_compose up -d --wait --wait-timeout 240 gateway &&
      demo_compose ps -a backend-migrate waitlist-migrate reservation-migrate demo-https reservation-worker
    ```
+
+### Close both public entry paths
+
+The direct path reaches Caddy on public ports 80 and 443. The Quick Tunnel
+connects outbound to Cloudflare and forwards to `gateway:81` on the Docker
+network. The tunnel remains an entry path when Caddy is stopped or inbound
+HTTP and HTTPS are blocked.
+
+Before the maintenance window, establish a working external verification path
+for the original hostname. The Mac's existing interception makes a failed
+direct probe from that connection insufficient evidence of a closed gate.
+Cloud firewall permissions, effective policy precedence, and the VM-only
+maintenance tag's uniqueness still need verification. The proposed host
+`nftables` rule passed check-only validation and neither gate has been applied.
+
+After maintenance approval, close the direct path with the reviewed VPC and
+host gates. Stop the temporary tunnel and confirm its container reports
+`false` for `.State.Running`. If the container was removed, confirm its absence.
+
+```sh
+sudo -n /usr/bin/docker stop allocat-scrum109-quick-tunnel
+sudo -n /usr/bin/docker inspect --format '{{.State.Running}}' allocat-scrum109-quick-tunnel
+```
+
+Verify both closures from outside the VM before switching releases. Confirm
+fresh connections to public ports 80 and 443 are blocked from a path that could
+reach the direct endpoint before gating. Probe the previously working tunnel
+URL separately and confirm it can no longer serve Allocat. Cloudflare can still
+resolve the hostname and return an edge error after the tunnel stops. Keep the
+direct gates active and the tunnel stopped through migration, verification, and
+any rollback. If either closure is unverified, halt before switching releases.
 
 ### Verify the gated stack
 
@@ -237,9 +272,12 @@ After migration, retained-record, and loopback API checks pass, start
 `allocat-demo` through systemd to start the worker and Caddy and return the full
 stack to service management. Use the same verified files and images. The full
 Compose startup can rerun the migration jobs against heads already verified.
-Keep the maintenance gate in place while confirming successful startup, the
-running worker, and HTTPS and HTTP redirect behavior for the expected hostname.
-Then reopen client access and record the deployed revision and results.
+Keep both public paths closed while confirming successful startup, the running
+worker, and HTTPS and HTTP redirect behavior for the expected hostname over
+loopback. Recheck both closures externally before lifting the direct gate,
+then verify direct public access using normal DNS and certificate validation.
+Leave the temporary tunnel stopped unless separately approved to start it.
+Record the deployed revision and results.
 
 ```sh
 sudo systemctl start allocat-demo &&
@@ -249,9 +287,10 @@ sudo systemctl start allocat-demo &&
 
 ### Coordinated rollback
 
-If verification fails, keep clients blocked. Stop the systemd unit and stop the
-Compose project explicitly to cover services started outside systemd. Confirm
-that Caddy, the worker, and application services are stopped. Keep all four
+If verification fails, keep the direct gates active and the tunnel stopped.
+Stop the systemd unit and the Compose project explicitly to cover services
+started outside systemd. Confirm that Caddy, the worker, and application
+services are stopped. Keep all four
 named volumes. Check the recorded source and candidate revisions and verify
 both dump checksums before replacing either database.
 
@@ -408,6 +447,56 @@ the user's Mac and the demo VM. These are reports from that deployment session.
 - The recorded tracked source archive SHA-256 is
   `74d43753db6d7ad7cca121f2d3494493902616cc847cd8cf2d5b8a866ab53266`.
 
+## Public access troubleshooting
+
+### Direct sslip.io path
+
+The live application revision remains `892bc9b`. Google and Cloudflare DNS
+both returned `35.225.223.14` for the direct hostname, matching the VM's current
+public IP. Neither resolver returned an AAAA or CNAME record. On the VM, Caddy
+returned an HTTP `308` redirect and HTTPS `200` for `/login` over loopback. The
+Let’s Encrypt certificate matched the original hostname and its chain verified.
+
+From the Mac, HTTP returned a `302` to a Charter/Cujo security warning. HTTPS
+failed with curl exit `35` and a TLS protocol-version alert, both with normal DNS
+and with `curl --resolve` using the correct hostname and certificate validation.
+During synchronized probes the VM saw the TCP handshakes complete on both
+ports, followed by client-side resets with zero payload bytes. This supports
+interception on the Mac’s network path before the HTTP request or TLS handshake
+reached Caddy. The loopback result establishes origin health. Direct public
+access still needs an external verification path.
+
+### Temporary Cloudflare Quick Tunnel
+
+Temporary test URL is
+[https://frog-administrators-aggregate-wonder.trycloudflare.com/login](https://frog-administrators-aggregate-wonder.trycloudflare.com/login).
+The separate container `allocat-scrum109-quick-tunnel` forwards to
+`http://gateway:81` on `allocat-demo_default`. It publishes no host ports and
+has no automatic restart policy. The deployed application and its services
+were unchanged when the tunnel started.
+
+- From the Mac, normal DNS and certificate-verified HTTPS succeeded. The login
+  page and an existing demo account login returned `200`. The authenticated
+  account, catalog, reservation, and waitlist endpoints also returned `200`.
+  The anonymous account endpoint returned `401` and the internal API returned
+  `404`.
+- The user confirmed that the tunnel page opened on a phone over Wi-Fi.
+  Mobile-data testing was inconclusive because `example.com` also failed on
+  that connection. Phone login, booking, and camera scanning remain unverified.
+
+Quick Tunnels are temporary, have no uptime guarantee, and do not support
+Server-Sent Events (SSE). No SSE use was found in `892bc9b`. Cloudflare limits
+each Quick Tunnel to 200 requests in flight. The URL can change whenever the
+tunnel process restarts, including when the container is recreated. Anyone
+with the current URL can reach the public pages, and application authentication
+still protects the authenticated endpoints. [Cloudflare Quick Tunnel limits](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
+
+To remove the tunnel after testing, run this on the VM:
+
+```sh
+sudo -n /usr/bin/docker rm -f allocat-scrum109-quick-tunnel
+```
+
 ## Checks performed in the VS Code review
 
 - Compared the three source configuration files with the committed copies.
@@ -518,7 +607,9 @@ hosted deployment evidence above is unchanged.
 
 ## Remaining acceptance checks
 
-- [ ] Open the demo URL from another device and confirm access.
+- [ ] Verify direct public access and both maintenance gates from outside the VM.
+- [ ] Verify phone login and booking. Page access through the tunnel passed on
+  Wi-Fi. Mobile-data access remains inconclusive.
 - [ ] Verify real-phone camera permission, capture, and scanning of a physical
   QR code through the check-in flow. The recorded QR payload only exercised the
   application path after a code is supplied.
