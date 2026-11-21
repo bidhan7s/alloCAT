@@ -573,7 +573,9 @@ using the procedure above. From a Mac outside the VM, the new `/login` route
 returned HTTP 200 and the anonymous reservations API returned HTTP 401.
 Both requests passed certificate validation.
 
-Post-restart phone verification is pending.
+Using the recovered URL, Puspa reported signing in on a phone and seeing an
+existing Demo Group Study booking for Monday, November 23, 2026 marked
+**Confirmed** in **My Reservations**. The browser and network were unrecorded.
 
 ### User-reported phone evidence before the restart
 
@@ -726,7 +728,7 @@ hosted deployment evidence above is unchanged.
 ## Remaining acceptance checks
 
 - [x] Exercise the temporary tunnel restart and recover the new URL.
-- [ ] Verify phone login and an existing booking through the recovered URL.
+- [x] Verify phone login and an existing booking through the recovered URL.
 - [ ] Verify direct public access from an independent network before relying on
   the direct URL. Verify both maintenance gates before a future cutover.
 - [ ] Verify phone access over mobile data on a working connection.
