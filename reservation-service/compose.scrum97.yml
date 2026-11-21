@@ -1,0 +1,23 @@
+# Use with compose.integration.yml and a disposable scrum97 test project.
+# Non-default limits make stale frontend defaults visible during verification.
+services:
+  reservation:
+    environment:
+      RESERVATION_MAX_DURATION_MINUTES: 90
+      RESERVATION_ADVANCE_DAYS: 3
+
+  frontend-proxy:
+    ports: ["127.0.0.1:5197:80"]
+    depends_on:
+      backend: {condition: service_healthy}
+      waitlist: {condition: service_healthy}
+
+  live-tests:
+    environment:
+      LIVE_EXPECTED_MAX_DURATION_MINUTES: 90
+      LIVE_EXPECTED_ADVANCE_DAYS: 3
+    command: ["python", "-m", "unittest", "discover", "-s", "integration", "-p", "test_personal_booking_gateway.py", "-v"]
+
+networks:
+  default:
+    internal: false
