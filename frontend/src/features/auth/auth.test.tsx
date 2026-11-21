@@ -7,6 +7,7 @@ import { AuthProvider } from "./AuthProvider";
 import { useAuth } from "./context";
 import { request } from "./api";
 import { validate } from "./validation";
+import { getAccessToken } from "../../lib/session";
 
 const profile = { id: "9007199254740993", name: "Alex", email: "alex@example.com", role: "student" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
@@ -151,9 +152,10 @@ it("rejects external protected request targets", async () => {
 });
 
 it("clears the session when its token expires", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(token()).mockResolvedValueOnce(json(profile))
-    .mockResolvedValueOnce(catalog()));
-  mount();
+  const fetchMock = vi.fn().mockResolvedValueOnce(token()).mockResolvedValueOnce(json(profile))
+    .mockResolvedValueOnce(catalog());
+  vi.stubGlobal("fetch", fetchMock);
+  mount("/login", <ProtectedProbe />);
   await fillLogin();
   await screen.findByText("0 resources");
   vi.useFakeTimers();
@@ -161,4 +163,9 @@ it("clears the session when its token expires", async () => {
   await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(screen.getByText("Your session has expired. Please sign in again.")).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "Catalog" })).toBeNull();
+  expect(getAccessToken()).toBeNull();
+  expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+  const sentBeforeRetry = fetchMock.mock.calls.length;
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Protected call" })); });
+  expect(fetchMock).toHaveBeenCalledTimes(sentBeforeRetry);
 });
