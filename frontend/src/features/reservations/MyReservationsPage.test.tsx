@@ -9,6 +9,7 @@ import { AuthProvider } from "../auth/AuthProvider";
 import type { PersonalReservation } from "./api";
 import { formatTimeRange } from "./format";
 import { MyReservationsPage } from "./MyReservationsPage";
+import { getAccessToken } from "../../lib/session";
 
 const reservation: PersonalReservation = {
   checkinDeadline: null,
@@ -177,13 +178,16 @@ it("keeps the confirmed reservation and offers another attempt after cancellatio
   expect(request).toHaveBeenCalledTimes(3);
 });
 
-it.each(["network", 500, 503] as const)("keeps the real session signed in after a %s cancellation failure and allows a successful retry", async failure => {
+it.each([
+  ["student", "network"], ["student", 500], ["student", 503],
+  ["administrator", "network"], ["administrator", 500], ["administrator", 503],
+] as const)("keeps %s signed in after a %s cancellation failure and retries with the same token", async (role, failure) => {
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
     status, headers: { "Content-Type": "application/json" },
   });
   const fetchMock = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(json({ accessToken: "test-token", tokenType: "bearer", expiresIn: 1800 }))
-    .mockResolvedValueOnce(json({ id: "1", name: "Student", email: "student@example.com", role: "student" }))
+    .mockResolvedValueOnce(json({ id: "1", name: "Student", email: "student@example.com", role }))
     .mockResolvedValueOnce(json({ items: [reservation] }));
   if (failure === "network") fetchMock.mockRejectedValueOnce(new TypeError("offline"));
   else fetchMock.mockResolvedValueOnce(json({ detail: { code: "SERVICE_UNAVAILABLE", message: "Please try again." } }, failure));
@@ -201,6 +205,7 @@ it.each(["network", 500, 503] as const)("keeps the real session signed in after 
   await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel reservation" }));
   expect((await screen.findByRole("alert")).textContent).toContain("We couldn't confirm cancellation.");
   expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
+  expect(getAccessToken()).toBe("test-token");
   expect(screen.queryByLabelText("Email")).toBeNull();
   expect(screen.getByText("Confirmed")).toBeTruthy();
   expect(screen.queryByText("Reservation cancelled. The reserved time has been released.")).toBeNull();
@@ -212,6 +217,14 @@ it.each(["network", 500, 503] as const)("keeps the real session signed in after 
   expect(screen.getByText("Cancelled")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
   expect(fetchMock).toHaveBeenCalledTimes(7);
+  // Recovery must reuse the original credential, without another login.
+  expect(getAccessToken()).toBe("test-token");
+  const cancellationCalls = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/17/cancel"));
+  expect(cancellationCalls).toHaveLength(2);
+  for (const [, options] of cancellationCalls) {
+    expect(new Headers(options?.headers).get("Authorization")).toBe("Bearer test-token");
+  }
+  expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/auth/login"))).toHaveLength(1);
 });
 
 it.each(["success", "error"] as const)("uses the existing page warning and GET-only Retry when refreshing after cancellation %s fails", async outcome => {
