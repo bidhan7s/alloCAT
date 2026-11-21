@@ -499,15 +499,16 @@ access still needs an external verification path.
 
 ### Temporary Cloudflare Quick Tunnel
 
-Last verified demo URL:
-[https://frog-administrators-aggregate-wonder.trycloudflare.com/login](https://frog-administrators-aggregate-wonder.trycloudflare.com/login).
+Current demo URL recovered after the November 20, 2026 restart:
+[https://suggestions-investigate-opinion-sufficient.trycloudflare.com/login](https://suggestions-investigate-opinion-sufficient.trycloudflare.com/login).
 The separate container `allocat-scrum109-quick-tunnel` forwards to
 `http://gateway:81` on `allocat-demo_default`. It publishes no host ports and
 has no automatic restart policy. The deployed application and its services
 were unchanged when the tunnel started.
 
-- From the Mac, normal DNS and certificate-verified HTTPS succeeded. The login
-  page and an existing demo account login returned `200`. The authenticated
+- Before the restart, the Mac reached the first tunnel URL with normal DNS
+  and certificate-verified HTTPS. The login page and an existing demo account
+  login returned `200`. The authenticated
   account, catalog, reservation, and waitlist endpoints also returned `200`.
   The anonymous account endpoint returned `401` and the internal API returned
   `404`.
@@ -562,7 +563,19 @@ systemd unit starts the application stack, and the temporary tunnel is started
 separately. To stop the tunnel after the demo and retain it for recovery, run
 `sudo -n /usr/bin/docker stop allocat-scrum109-quick-tunnel`.
 
-### User-reported phone evidence
+### Tunnel restart verification
+
+On November 20, 2026 at 11:07 PM CST, the operator stopped and started only
+`allocat-scrum109-quick-tunnel`. The application systemd unit remained active.
+The tunnel reported a new start time, `2026-11-21T05:07:15.231791308Z`. The
+operator recovered the new URL from `docker logs --since "$started_at"`,
+using the procedure above. From a Mac outside the VM, the new `/login` route
+returned HTTP 200 and the anonymous reservations API returned HTTP 401.
+Both requests passed certificate validation.
+
+Post-restart phone verification is pending.
+
+### User-reported phone evidence before the restart
 
 Over Wi-Fi, the user reported opening the tunnel page, signing in, and seeing a
 future booking appear in My Reservations. Device and browser details were not
@@ -581,8 +594,8 @@ checks used the tunnel and performed no booking writes.
 
 The VM reported the tunnel running on `allocat-demo_default` with restart
 policy `no`. The recovery procedure above was documented from that running
-configuration. A live restart was outside these checks. The installed systemd
-unit passed `systemd-analyze verify` and reported active. Both off-VM backup
+configuration. See [tunnel restart verification](#tunnel-restart-verification)
+for the subsequent restart. The installed systemd unit passed `systemd-analyze verify` and reported active. Both off-VM backup
 archives had readable `pg_restore --list` inventories. This check did not
 restore either database.
 
@@ -712,8 +725,8 @@ hosted deployment evidence above is unchanged.
 
 ## Remaining acceptance checks
 
-- [ ] Exercise the temporary tunnel restart and URL recovery once, then verify
-  phone login and an existing booking through the recovered URL.
+- [x] Exercise the temporary tunnel restart and recover the new URL.
+- [ ] Verify phone login and an existing booking through the recovered URL.
 - [ ] Verify direct public access from an independent network before relying on
   the direct URL. Verify both maintenance gates before a future cutover.
 - [ ] Verify phone access over mobile data on a working connection.
