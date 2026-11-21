@@ -56,9 +56,20 @@ below remains available for a future change that affects the runtime.
   and HTTPS are enabled. SSH uses the operator's authorized key. SSH firewall
   restriction and external monitoring remain operational follow-up work.
 
-The November 12 SCRUM-106 decision records that Oracle A1 creation failed for
-capacity in Phoenix AD-1, AD-2, and AD-3. A trial-funded Google Cloud VM was
-approved for the demo instead.
+The deployment record says the operator approved this trial-funded VM after
+Oracle A1 creation failed for capacity in Phoenix AD-1, AD-2, and AD-3. The
+[tracked SCRUM-106 decision](../specs/scrum-106-hosting-decision.md) is still a
+draft. Record the team's explicit acceptance of this time-limited exception
+before treating it as satisfying the free-host requirement.
+
+Proposed owner for trial monitoring and recovery: Puspa Raj Bhattarai, the
+deployment operator. Confirm the owner and a teammate who can recover the
+service before approval. The owner checks remaining credits and the trial end
+date before demos and releases, keeps billing on the trial, and exports and
+verifies both databases off the VM before a release or before the earlier
+of credit exhaustion and trial expiry. See [Back up and restore](#back-up-and-restore).
+If the demo must outlast the trial, arrange another approved free host or
+retire the demo after taking the final paired backup.
 
 ## Runtime and persistent data
 
@@ -508,11 +519,49 @@ tunnel process restarts, including when the container is recreated. Anyone
 with the current URL can reach the public pages, and application authentication
 still protects the authenticated endpoints. [Cloudflare Quick Tunnel limits](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
 
-To remove the tunnel after testing, run this on the VM:
+The tunnel is the proposed demo endpoint while the direct path remains
+unverified. Confirm the team's acceptance of the temporary URL before relying
+on it for the shared demo.
+
+#### Recover the temporary demo URL
+
+Run these commands on the VM after the gateway is healthy and the tunnel is
+approved for use. First confirm the existing Compose network and start the
+named tunnel container if it is stopped.
 
 ```sh
-sudo -n /usr/bin/docker rm -f allocat-scrum109-quick-tunnel
+sudo -n /usr/bin/docker network inspect allocat-demo_default >/dev/null
+sudo -n /usr/bin/docker inspect --format '{{.State.Status}}' allocat-scrum109-quick-tunnel
+sudo -n /usr/bin/docker start allocat-scrum109-quick-tunnel
 ```
+
+If the container was removed, recreate it with the deployed image digest.
+This requires the pinned image to be present locally. Then run the start
+command above.
+
+```sh
+sudo -n /usr/bin/docker create --pull=never \
+  --name allocat-scrum109-quick-tunnel \
+  --network allocat-demo_default --restart=no \
+  cloudflare/cloudflared@sha256:e613aadbc2d9511785d2e67a86b0c8ac18dd63a3f9af0d06faf04cbfdcb35f2d \
+  tunnel --no-autoupdate --url http://gateway:81
+```
+
+Read the URL from the current process's logs. If it has not appeared yet,
+wait for tunnel registration and repeat the log command.
+
+```sh
+started_at=$(sudo -n /usr/bin/docker inspect --format '{{.State.StartedAt}}' allocat-scrum109-quick-tunnel) &&
+sudo -n /usr/bin/docker logs --since "$started_at" allocat-scrum109-quick-tunnel 2>&1 |
+  grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -n 1
+```
+
+From outside the VM, open the new URL with normal certificate validation.
+Verify login and an existing demo booking in **My Reservations** before
+sharing the refreshed URL. Use the same procedure after a VM restart. The
+systemd unit starts the application stack, and the temporary tunnel is started
+separately. To stop the tunnel after the demo and retain it for recovery, run
+`sudo -n /usr/bin/docker stop allocat-scrum109-quick-tunnel`.
 
 ### User-reported phone evidence
 
@@ -520,6 +569,36 @@ Over Wi-Fi, the user reported opening the tunnel page, signing in, and seeing a
 future booking appear in My Reservations. Device and browser details were not
 recorded. Mobile-data testing was inconclusive because `example.com` also failed
 on that connection. Real-camera scanning remains unverified under SCRUM-110.
+
+## PR #58 review follow-up
+
+On November 20, 2026 (Central time), the direct `/login` probe from the Mac
+failed during TLS negotiation before an HTTP response. The existing Quick
+Tunnel returned HTTP 200 for `/login` with certificate validation enabled.
+From the Mac, the fictional student login and authenticated account and
+reservation reads returned HTTP 200. The reservation list contained four
+existing bookings. The anonymous reservation read returned HTTP 401. These
+checks used the tunnel and performed no booking writes.
+
+The VM reported the tunnel running on `allocat-demo_default` with restart
+policy `no`. The recovery procedure above was documented from that running
+configuration. A live restart was outside these checks. The installed systemd
+unit passed `systemd-analyze verify` and reported active. Both off-VM backup
+archives had readable `pg_restore --list` inventories. This check did not
+restore either database.
+
+Bitbucket showed zero builds for PR #58 and prompted for its initial
+Pipelines setup. Starting the configured branch pipeline for `f0908d65`
+returned HTTP 400 and created no run. Repository setup and a hosted build
+result remain open. Local verification at `f0908d65` returned:
+
+| Check | Result |
+| --- | --- |
+| Production and demo Compose configuration with dummy values | Passed |
+| Caddy config validation in Docker | Passed with a formatting warning |
+| Reservation tests with disposable PostgreSQL | 746 passed |
+| Frontend lint, TypeScript and production build | Passed |
+| Frontend tests | 471 passed, one SVG Blob assertion failed; the same test failed on merge base `5f2e270` |
 
 ## Checks performed in the VS Code review
 
@@ -634,6 +713,8 @@ hosted deployment evidence above is unchanged.
 - [ ] Verify direct public access from outside the VM. Verify both maintenance
   gates if a future runtime change requires a cutover.
 - [ ] Verify phone access over mobile data on a working connection.
+- [ ] Record team acceptance of the temporary demo endpoint and trial-host
+  exception, confirm the operational owner, and record a hosted PR CI result.
 - [ ] Under SCRUM-110, verify real-phone camera permission, capture, and scanning
   of a physical QR code through the check-in flow. The recorded QR payload only
   exercised the application path after a code is supplied.
