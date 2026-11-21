@@ -5,6 +5,20 @@ services:
     environment:
       RESERVATION_MAX_DURATION_MINUTES: 90
       RESERVATION_ADVANCE_DAYS: 3
+      # Disposable test credentials only; enable the coordinated claim path.
+      RESERVATION_INTERNAL_TOKEN: &scrum97_reservation_token reservation-test-only-cccccccccccccccccccccccccccccccc
+      RESERVATION_CLAIMS_ENABLED: "true"
+      RESERVATION_OFFER_TTL_MINUTES: 1
+
+  reservation-worker:
+    environment:
+      RESERVATION_INTERNAL_TOKEN: *scrum97_reservation_token
+      RESERVATION_CLAIMS_ENABLED: "true"
+      RESERVATION_OFFER_TTL_MINUTES: 1
+
+  waitlist:
+    environment:
+      RESERVATION_INTERNAL_TOKEN: *scrum97_reservation_token
 
   frontend-proxy:
     ports: ["127.0.0.1:5197:80"]
@@ -16,7 +30,8 @@ services:
     environment:
       LIVE_EXPECTED_MAX_DURATION_MINUTES: 90
       LIVE_EXPECTED_ADVANCE_DAYS: 3
-    command: ["python", "-m", "unittest", "discover", "-s", "integration", "-p", "test_personal_booking_gateway.py", "-v"]
+      LIVE_OFFER_JOURNEYS_ENABLED: "true"
+    command: ["python", "-m", "unittest", "discover", "-s", "integration", "-p", "test_*gateway.py", "-v"]
 
 networks:
   default:
