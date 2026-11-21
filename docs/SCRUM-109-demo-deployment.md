@@ -1,9 +1,10 @@
 # SCRUM-109 — Google Cloud demo deployment
 
-The configured public URL is
-[https://allocat.35.225.223.14.sslip.io](https://allocat.35.225.223.14.sslip.io).
-See [public access troubleshooting](#public-access-troubleshooting) for the
-direct-path failure and the verified temporary tunnel URL.
+**Accepted demo endpoint:** the current Cloudflare Quick Tunnel URL. The URL can
+change when its process restarts. See [temporary tunnel](#temporary-cloudflare-quick-tunnel)
+for the last verified URL and how to recover it. The configured
+[direct HTTPS URL](https://allocat.35.225.223.14.sslip.io) remains unverified from
+outside the VM.
 
 The November 20, 2026 deployment record identifies `892bc9b` as the application
 revision deployed from a tracked Git archive. It remains the live application
@@ -56,20 +57,19 @@ below remains available for a future change that affects the runtime.
   and HTTPS are enabled. SSH uses the operator's authorized key. SSH firewall
   restriction and external monitoring remain operational follow-up work.
 
-The deployment record says the operator approved this trial-funded VM after
-Oracle A1 creation failed for capacity in Phoenix AD-1, AD-2, and AD-3. The
-[tracked SCRUM-106 decision](../specs/scrum-106-hosting-decision.md) is still a
-draft. Record the team's explicit acceptance of this time-limited exception
-before treating it as satisfying the free-host requirement.
+After Oracle A1 creation failed for capacity in Phoenix AD-1, AD-2, and AD-3,
+Bidhan Paudel confirmed the existing trial-funded Google Cloud VM and Cloudflare
+Quick Tunnel as the accepted setup for the SCRUM-109 demo in his November 20,
+2026 review. This exception applies to the trial-funded demo. Keep the account
+on trial billing. [PR #58 review decision](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/58#comment-907480978)
 
-Proposed owner for trial monitoring and recovery: Puspa Raj Bhattarai, the
-deployment operator. Confirm the owner and a teammate who can recover the
-service before approval. The owner checks remaining credits and the trial end
-date before demos and releases, keeps billing on the trial, and exports and
-verifies both databases off the VM before a release or before the earlier
-of credit exhaustion and trial expiry. See [Back up and restore](#back-up-and-restore).
-If the demo must outlast the trial, arrange another approved free host or
-retire the demo after taking the final paired backup.
+**Owner:** Puspa Raj Bhattarai owns the demo URL, trial monitoring, and paired
+off-VM database backups. Puspa verifies and shares the current URL after a
+restart, checks remaining credits and the trial end date before demos and
+releases, and exports and verifies both databases before a release or before
+the earlier of credit exhaustion and trial expiry. If the demo must outlast
+the trial, arrange another approved free host or retire the demo after taking
+the final paired backup. See [Back up and restore](#back-up-and-restore).
 
 ## Runtime and persistent data
 
@@ -499,7 +499,7 @@ access still needs an external verification path.
 
 ### Temporary Cloudflare Quick Tunnel
 
-Temporary test URL is
+Last verified demo URL:
 [https://frog-administrators-aggregate-wonder.trycloudflare.com/login](https://frog-administrators-aggregate-wonder.trycloudflare.com/login).
 The separate container `allocat-scrum109-quick-tunnel` forwards to
 `http://gateway:81` on `allocat-demo_default`. It publishes no host ports and
@@ -519,9 +519,8 @@ tunnel process restarts, including when the container is recreated. Anyone
 with the current URL can reach the public pages, and application authentication
 still protects the authenticated endpoints. [Cloudflare Quick Tunnel limits](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
 
-The tunnel is the proposed demo endpoint while the direct path remains
-unverified. Confirm the team's acceptance of the temporary URL before relying
-on it for the shared demo.
+The Cloudflare Quick Tunnel is the accepted demo endpoint for SCRUM-109. The
+configured direct URL remains a separate path for future verification.
 
 #### Recover the temporary demo URL
 
@@ -589,8 +588,11 @@ restore either database.
 
 Bitbucket showed zero builds for PR #58 and prompted for its initial
 Pipelines setup. Starting the configured branch pipeline for `f0908d65`
-returned HTTP 400 and created no run. Repository setup and a hosted build
-result remain open. Local verification at `f0908d65` returned:
+returned HTTP 400 and created no run. Bidhan accepted the recorded local
+checks for this configuration and documentation PR and deferred Bitbucket
+Pipelines setup to separate work. [PR #58 review decision](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/58#comment-907480978)
+
+Local verification at `f0908d65` returned:
 
 | Check | Result |
 | --- | --- |
@@ -710,11 +712,11 @@ hosted deployment evidence above is unchanged.
 
 ## Remaining acceptance checks
 
-- [ ] Verify direct public access from outside the VM. Verify both maintenance
-  gates if a future runtime change requires a cutover.
+- [ ] Exercise the temporary tunnel restart and URL recovery once, then verify
+  phone login and an existing booking through the recovered URL.
+- [ ] Verify direct public access from an independent network before relying on
+  the direct URL. Verify both maintenance gates before a future cutover.
 - [ ] Verify phone access over mobile data on a working connection.
-- [ ] Record team acceptance of the temporary demo endpoint and trial-host
-  exception, confirm the operational owner, and record a hosted PR CI result.
 - [ ] Under SCRUM-110, verify real-phone camera permission, capture, and scanning
   of a physical QR code through the check-in flow. The recorded QR payload only
   exercised the application path after a code is supplied.
