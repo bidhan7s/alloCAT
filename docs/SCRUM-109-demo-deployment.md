@@ -8,9 +8,29 @@ direct-path failure and the verified temporary tunnel URL.
 The November 20, 2026 deployment record identifies `892bc9b` as the application
 revision deployed from a tracked Git archive. It remains the live application
 revision. Commit `2c232fc` versions the previously deployed HTTPS and startup
-configuration. The narrow candidate includes SCRUM-105 (`cc2c1be`) and the
-rebased SCRUM-109 commits. The local rehearsal is recorded below. The candidate
-still awaits hosted deployment.
+configuration. The staged candidate `a752c11` includes SCRUM-105 (`cc2c1be`)
+and the rebased SCRUM-109 commits. See the [release decision](#release-decision)
+and the separate rehearsal evidence below.
+
+## Release decision
+
+Read-only source and Docker build-input inspection compared deployed
+`892bc9b` with staged candidate `a752c11`. The application and worker source,
+Dockerfiles, dependency locks, production Compose and nginx routing, worker
+startup configuration, and all three Alembic histories are unchanged. The
+candidate's production Compose file, demo overlay, Caddyfile, and systemd unit
+match the checksums previously recorded for the deployed files.
+
+SCRUM-105 adds tests, CI checks, and release documentation. The added gateway
+test enters the frontend build stage via `COPY . .`. It is outside the
+TypeScript build inputs, and the pinned Tailwind check found that it generates
+no additional CSS. The nginx image copies the built `dist` assets and its
+configuration.
+
+The comparison superseded the earlier maintenance proposal for this candidate.
+Keep the live application on `892bc9b`. No live cutover, service rebuild, or
+migration was performed for `a752c11`. The upgrade and rollback procedure
+below remains available for a future change that affects the runtime.
 
 ## Host and billing
 
@@ -134,7 +154,7 @@ exits so systemd can run `compose stop` on shutdown. Its stop timeout is
 
 ## Release or update
 
-Before changing the live deployment, successfully rehearse the upgrade and
+For a future runtime change, successfully rehearse the upgrade and
 coordinated rollback from the saved source release using disposable copies of
 both databases. Use a separate Compose project, private test configuration,
 and isolated host or network with test-only ingress. Record the migration,
@@ -480,9 +500,6 @@ were unchanged when the tunnel started.
   account, catalog, reservation, and waitlist endpoints also returned `200`.
   The anonymous account endpoint returned `401` and the internal API returned
   `404`.
-- The user confirmed that the tunnel page opened on a phone over Wi-Fi.
-  Mobile-data testing was inconclusive because `example.com` also failed on
-  that connection. Phone login, booking, and camera scanning remain unverified.
 
 Quick Tunnels are temporary, have no uptime guarantee, and do not support
 Server-Sent Events (SSE). No SSE use was found in `892bc9b`. Cloudflare limits
@@ -496,6 +513,13 @@ To remove the tunnel after testing, run this on the VM:
 ```sh
 sudo -n /usr/bin/docker rm -f allocat-scrum109-quick-tunnel
 ```
+
+### User-reported phone evidence
+
+Over Wi-Fi, the user reported opening the tunnel page, signing in, and seeing a
+future booking appear in My Reservations. Device and browser details were not
+recorded. Mobile-data testing was inconclusive because `example.com` also failed
+on that connection. Real-camera scanning remains unverified under SCRUM-110.
 
 ## Checks performed in the VS Code review
 
@@ -607,12 +631,12 @@ hosted deployment evidence above is unchanged.
 
 ## Remaining acceptance checks
 
-- [ ] Verify direct public access and both maintenance gates from outside the VM.
-- [ ] Verify phone login and booking. Page access through the tunnel passed on
-  Wi-Fi. Mobile-data access remains inconclusive.
-- [ ] Verify real-phone camera permission, capture, and scanning of a physical
-  QR code through the check-in flow. The recorded QR payload only exercised the
-  application path after a code is supplied.
+- [ ] Verify direct public access from outside the VM. Verify both maintenance
+  gates if a future runtime change requires a cutover.
+- [ ] Verify phone access over mobile data on a working connection.
+- [ ] Under SCRUM-110, verify real-phone camera permission, capture, and scanning
+  of a physical QR code through the check-in flow. The recorded QR payload only
+  exercised the application path after a code is supplied.
 - [ ] Verify retention against the intended hosted demo records during the
   approved release. The local rehearsal used fictional records. The live
   deployment started with fresh demo data. SCRUM-105's release procedure
