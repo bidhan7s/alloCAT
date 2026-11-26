@@ -29,6 +29,7 @@ Built by Team Enceladus for **CS3398 Software Engineering, Texas State Universit
 - [Next Steps for Sprint 3](#next-steps-for-sprint-3)
 - [Sprint 2 Waitlist Demo](#sprint-2-waitlist-demo)
 - [Sprint 3 Contributions](#sprint-3-contributions)
+- [Sprint 3 Burn-Up Chart](#sprint-3-burn-up-chart)
 - [Sprint 3 Final Demo](#sprint-3-final-demo)
 - [Final Sprint Closeout](#final-sprint-closeout)
 - [Testing and CI](#testing-and-ci)
@@ -1016,6 +1017,14 @@ The [SCRUM-101 verification](specs/scrum-101-verification.md#post-rebase-verific
 The [SCRUM-109 review](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/780d43d66409c633e928be1768c539c11e582467/docs/SCRUM-109-demo-deployment.md#pr-58-review-follow-up) records **746 Reservation tests passed**, frontend lint/typecheck/build passed, and **471 frontend tests passed with one existing SVG Blob assertion failure**. Final combined checks and a successful hosted Pipeline run remain outstanding.
 
 The [SCRUM-110 phone test](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/45c578007da0835743ba315c5e55dcc7c496e1b9/specs/scrum-110-verification.md) covered camera check-in, manual fallback, repeat submissions, and no-show release on an iPhone 14 Pro Max over Wi-Fi. Exact deadline rejection and simultaneous rapid taps remain untested on the phone.
+
+## Sprint 3 Burn-Up Chart
+
+![Sprint 3 burn-up chart, November 9–20, 2026](images/sprint-3-burn-up.png)
+
+**Sprint dates:** November 9–20, 2026.
+
+Completed work increased throughout the sprint, with a large increase near the end. The total scope stayed unchanged, and completed work finished slightly below it.
 
 ## Sprint 3 Final Demo
 
