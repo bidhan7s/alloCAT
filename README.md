@@ -6,9 +6,9 @@
 
 Built by Team Enceladus for **CS3398 Software Engineering, Texas State University, Fall 2026**.
 
-**[Live Demo — open Allocat in your browser](https://suggestions-investigate-opinion-sufficient.trycloudflare.com/login)** — no installation required. Register or sign in to use the application. The login page returned HTTP 200 when checked on November 25, 2026. This temporary demo URL can change if the tunnel restarts.
+**[Live Demo](https://suggestions-investigate-opinion-sufficient.trycloudflare.com/login)** — open in your browser and register or sign in. No installation required. The temporary URL may change if the tunnel restarts.
 
-**Sprint 1:** September 21–October 2, 2026. **Sprint 2:** October 14–30, 2026. **Sprint 3 (final):** November 9–20, 2026, with phone-verification evidence recorded November 21. Contributions for all five team members are listed by sprint. The team's final demo branch is `dev`.
+**Sprint 1:** September 21–October 2, 2026. **Sprint 2:** October 14–30, 2026. **Sprint 3 (final):** November 9–20, 2026. **Final demo branch:** `dev`.
 
 [Bitbucket repository](https://bitbucket.org/cs3398-enceladus-f26/allocat) · [Jira board](https://cs3398-enceladus-f26.atlassian.net/jira/software/projects/SCRUM/boards/1) · [Final demo branch: dev](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/dev/) · [Sprint 1 demo branch: main](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/main/)
 
@@ -139,7 +139,7 @@ allocat/
   README.md
 ```
 
-Source code is grouped by service, with tests and migrations beside their owning service. Team-facing contracts and verification records are under `specs/`; deployment/cutover guides and AI reports are under `docs/`; images are under `images/`. Root Compose, migration, and pipeline configuration files coordinate the services. This service-based layout serves the rubric's organization requirement without needing one shared `src/` directory. Local caches and review output are not application source and should not be included in the submission.
+Source code, tests, and migrations are grouped by service. Contracts and verification records are under `specs/`, deployment guides and session reports under `docs/`, and images under `images/`. Root configuration files coordinate the services.
 
 ## Setup and Running
 
@@ -803,9 +803,7 @@ Use the integrated `dev` code and the [Reservation-service startup instructions]
 
 ## Sprint 3 Contributions
 
-**Sprint dates:** November 9–20, 2026 (America/Chicago). Sprint 3 is the final sprint. The team designates [`dev`](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/dev/) as its final demo branch.
-
-All **23 tasks** below are **Done in Jira** and have task branches and commits integrated into `dev`. **22 have merged Bitbucket pull requests**; SCRUM-110 is the team-testing exception explained below. Links point to the integrated task commits, including commits that combine the task's development history into one commit. Jira titles, assignees, commits, and PR states were checked through MCP on November 25, 2026. SCRUM-110's evidence commit is dated November 21, after the planned sprint end.
+**Sprint dates:** November 9–20, 2026. **Demo branch:** [`dev`](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/dev/).
 
 ### Niraj Bhattarai - Booking Controls and Notifications
 
@@ -869,7 +867,7 @@ All **23 tasks** below are **Done in Jira** and have task branches and commits i
 - **Commit:** [c296bdc — Migrate legacy bookings and verify retained records](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/c296bdc38d3a7d2448d529070dfe38f2ae6d2832)
 - **Pull request:** [#42](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/42) — merged into `dev`.
 - **Deliverables:** [reservation-service/app/legacy_booking_command.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/c296bdc38d3a7d2448d529070dfe38f2ae6d2832/reservation-service/app/legacy_booking_command.py), [reservation-service/app/legacy_booking_copy.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/c296bdc38d3a7d2448d529070dfe38f2ae6d2832/reservation-service/app/legacy_booking_copy.py), [docs/scrum-103-import-runbook.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/c296bdc38d3a7d2448d529070dfe38f2ae6d2832/docs/scrum-103-import-runbook.md).
-- **Key contributions:** Implemented a guarded legacy-booking import that preserves identifiers, timestamps, history, and allocation links. Added atomic copying, conflict detection, sequence advancement, repeat-run verification, and tests; providing the tool does not establish that hosted legacy data was imported.
+- **Key contributions:** Implemented a legacy-booking import tool that preserves identifiers, timestamps, history, and allocation links. Added atomic copying, conflict detection, sequence advancement, retry checks, and tests.
 
 #### [SCRUM-104 — Package the existing stack for public serving](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-104)
 
@@ -941,7 +939,7 @@ All **23 tasks** below are **Done in Jira** and have task branches and commits i
 - **Commit:** [811debf — Validate a genuinely free public hosting route](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/811debfbd2bffe151fd53c4e64415fdb7e41e462)
 - **Pull request:** [#43](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/43) — merged into `dev`.
 - **Deliverables:** [specs/scrum-106-hosting-requirements.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/811debfbd2bffe151fd53c4e64415fdb7e41e462/specs/scrum-106-hosting-requirements.md), [specs/scrum-106-hosting-comparison.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/811debfbd2bffe151fd53c4e64415fdb7e41e462/specs/scrum-106-hosting-comparison.md), [specs/scrum-106-hosting-decision.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/811debfbd2bffe151fd53c4e64415fdb7e41e462/specs/scrum-106-hosting-decision.md).
-- **Key contributions:** Compared hosting options against the full stack's worker, database, persistence, HTTPS, and browser requirements. Recorded account, capacity, billing, and real-device checks rather than treating advertised free allowances as a verified deployment. The initial decision selected no host; SCRUM-109 records the later demo arrangement.
+- **Key contributions:** Compared hosting options for the APIs, worker, persistent databases, and HTTPS. Documented capacity, billing, and browser requirements. SCRUM-109 records the later demo deployment.
 
 #### [SCRUM-107 — Start room check-in from My Reservations](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-107)
 
@@ -971,7 +969,7 @@ All **23 tasks** below are **Done in Jira** and have task branches and commits i
 
 - **Branch:** `SCRUM-110-verify-camera-check-in-on-the-`
 - **Commit:** [45c5780 — Verify camera check-in on the deployed application](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/45c578007da0835743ba315c5e55dcc7c496e1b9)
-- **Pull request exception:** No PR. This was a personal phone test performed together by the team during a meeting, rather than an application-code change. The team decided a separate PR was unnecessary and integrated the verification record into `dev`. It remains attributed to Puspa, the Jira assignee and evidence author; team participation is not counted as additional individual implementation tasks.
+- **Pull request exception:** Tested together on a phone during a team meeting. The team integrated the test record into `dev` without a separate PR because the task involved testing rather than application-code changes.
 - **Deliverables:** [specs/scrum-110-verification.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/45c578007da0835743ba315c5e55dcc7c496e1b9/specs/scrum-110-verification.md), [docs/ai-dev-reports/SCRUM-110-curiosity-report-2026-11-21.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/45c578007da0835743ba315c5e55dcc7c496e1b9/docs/ai-dev-reports/SCRUM-110-curiosity-report-2026-11-21.md).
 - **Key contributions:** Recorded the team meeting's real-phone testing: guided entry, camera scan and explicit confirmation, wrong-room feedback, manual fallback, camera cleanup, repeat success, and refreshed status. Corroborated reported phone behavior with public API, database, and worker-driven availability checks; documented unverified deadline and concurrent-tap cases.
 
@@ -1013,19 +1011,17 @@ All **23 tasks** below are **Done in Jira** and have task branches and commits i
 
 ### Testing and Integration
 
-The [SCRUM-101 post-rebase verification](specs/scrum-101-verification.md#post-rebase-verification--november-20-2026) records **725 Reservation, 581 Backend, and 524 Waitlist tests**, plus **9 authenticated HTTP smoke checks**: **1,839 passing checks with zero skips**. These are recorded task-branch results, not a new run against the final demo commit. [SCRUM-97's report](docs/ai-dev-reports/SCRUM-97-curiosity-report-2026-11-20.md) separately records real gateway booking, notification, outage, and offer journeys; its focused runs are not added to that total.
+The [SCRUM-101 verification](specs/scrum-101-verification.md#post-rebase-verification--november-20-2026) records **725 Reservation, 581 Backend, and 524 Waitlist tests**, plus **9 authenticated HTTP smoke checks**: **1,839 passing checks with zero skips** on the task branch. [SCRUM-97](docs/ai-dev-reports/SCRUM-97-curiosity-report-2026-11-20.md) also tested booking, notifications, outages, and offer journeys through the gateway.
 
-The [SCRUM-109 PR review record](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/780d43d66409c633e928be1768c539c11e582467/docs/SCRUM-109-demo-deployment.md#pr-58-review-follow-up) records **746 Reservation tests passed**, frontend lint/typecheck/build passed, and **471 frontend tests passed with one SVG Blob assertion failure**, also reproduced on the review's merge base. It records no successful hosted Bitbucket Pipeline run for that PR. These results do not establish that every check passes on final `dev`.
+The [SCRUM-109 review](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/780d43d66409c633e928be1768c539c11e582467/docs/SCRUM-109-demo-deployment.md#pr-58-review-follow-up) records **746 Reservation tests passed**, frontend lint/typecheck/build passed, and **471 frontend tests passed with one existing SVG Blob assertion failure**. Final combined checks and a successful hosted Pipeline run remain outstanding.
 
-The [SCRUM-110 deployed verification](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/45c578007da0835743ba315c5e55dcc7c496e1b9/specs/scrum-110-verification.md) records an iPhone 14 Pro Max test over Wi-Fi, with user-reported camera behavior corroborated by API responses, one stored check-in row on repeated success, and both catalog endpoints becoming available after worker-driven no-show release. Exact deadline rejection and overlapping rapid taps were not verified on the phone.
+The [SCRUM-110 phone test](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/45c578007da0835743ba315c5e55dcc7c496e1b9/specs/scrum-110-verification.md) covered camera check-in, manual fallback, repeat submissions, and no-show release on an iPhone 14 Pro Max over Wi-Fi. Exact deadline rejection and simultaneous rapid taps remain untested on the phone.
 
 ## Sprint 3 Final Demo
 
-**[Open the Live Demo](https://suggestions-investigate-opinion-sufficient.trycloudflare.com/login)** in a browser; no local setup is required. Register or sign in to explore the hosted application. The login page was reachable on November 25, 2026; the integrated feature demonstration below uses `dev`.
+**[Open the Live Demo](https://suggestions-investigate-opinion-sufficient.trycloudflare.com/login)** and register or sign in. No local setup is required.
 
-Use the final [`dev` source](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/dev/) for the integrated demonstration. The [deployment record](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/780d43d66409c633e928be1768c539c11e582467/docs/SCRUM-109-demo-deployment.md) and [phone verification](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/45c578007da0835743ba315c5e55dcc7c496e1b9/specs/scrum-110-verification.md) describe a public application deployed from **`892bc9b`**, an earlier revision than final `dev`. The phone results therefore do not verify later notifications and offer changes on the public deployment. The exact frontend build provenance was not established.
-
-The last recorded HTTPS access used a temporary Cloudflare Quick Tunnel. Its URL can change on restart; obtain the current URL using the deployment record's recovery procedure before presenting. The recorded demo uses a trial-funded VM and does not establish permanent free hosting or current uptime.
+The [hosted demo](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/780d43d66409c633e928be1768c539c11e582467/docs/SCRUM-109-demo-deployment.md) uses revision `892bc9b` on a trial-funded VM with a temporary Cloudflare URL. Use [`dev`](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/dev/) for the full demonstration, including the later notification and offer changes. The deployment guide includes steps to recover the URL after a tunnel restart.
 
 1. Sign in, browse rooms/equipment, and reserve an available future slot. Show the booking in My Reservations and demonstrate overlap rejection with another account.
 2. On an eligible room booking, open **Check in** from My Reservations. Scan the matching administrator-downloaded room QR, show that scanning only fills the field, then press **Check in** and refresh the reservation status.
@@ -1034,11 +1030,7 @@ The last recorded HTTPS access used a temporary Cloudflare Quick Tunnel. Its URL
 
 ## Final Sprint Closeout
 
-**Sprint 3 is the last sprint; no Sprint 4 or next-sprint work is planned.** The earlier “Next Steps for Sprint 2” and “Next Steps for Sprint 3” sections are historical planning records, not new commitments.
-
-Remaining release limitations are recorded rather than presented as completed work: the known frontend SVG test failure, final combined checks and hosted Pipeline evidence, the older public deployment revision, temporary hosting, and the narrower phone cases listed above. The legacy-import implementation does not imply that old demo bookings were imported into the hosted databases.
-
-Jira still lists parent stories **SCRUM-85, SCRUM-91, SCRUM-92, SCRUM-111, and SCRUM-112** as **To Do** despite their completed child tasks. The README reports the child tasks individually and does not treat those parent stories as closed. The final team retrospective is a separate submission using the instructor's template, with each member's own reflection and measurable improvement statement.
+Sprint 3 concludes the project, so there are no plans for another sprint.
 
 ## Testing and CI
 
@@ -1063,4 +1055,4 @@ docker compose run --rm backend sh -c 'MIGRATION_TEST_DATABASE_URL="$DATABASE_UR
 
 These tests create and clean up temporary schemas. Without `MIGRATION_TEST_DATABASE_URL`, database-dependent tests are skipped; a unit-only pass does not verify the overlap constraint.
 
-[Bitbucket Pipelines](bitbucket-pipelines.yml) defines frontend lint/typecheck/tests/build, Backend and Waitlist lint/tests, the Reservation PostgreSQL suite and authenticated HTTP smoke checks, and shared-database migration/integration checks. See the [Reservation verification commands](reservation-service/README.md#repeatable-verification) for its isolated Compose test stack and CI verifier. The pipeline does not enforce a coverage percentage; committed configuration alone does not prove a hosted run passed. The Sprint 3 results and remaining verification limits are recorded above.
+[Bitbucket Pipelines](bitbucket-pipelines.yml) defines frontend lint/typecheck/tests/build, Backend and Waitlist lint/tests, Reservation PostgreSQL tests and HTTP smoke checks, and shared-database migration checks. See the [Reservation verification commands](reservation-service/README.md#repeatable-verification) for its isolated Compose test stack and CI verifier.
