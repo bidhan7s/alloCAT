@@ -2,13 +2,15 @@
 
 > Find and reserve shared campus rooms and equipment, with database protection against double booking.
 
-![Allocat logo](alloCAT-logo.jpg)
+![Allocat logo](images/alloCAT-logo.jpg)
 
 Built by Team Enceladus for **CS3398 Software Engineering, Texas State University, Fall 2026**.
 
-**Sprint 1:** September 21–October 2, 2026. **Sprint 2:** October 14–30, 2026; contributions for all five team members are listed below. Sprint 2 work is integrated into `dev`; the team still needs to confirm its single demo branch.
+**[Live Demo — open Allocat in your browser](https://suggestions-investigate-opinion-sufficient.trycloudflare.com/login)** — no installation required. Register or sign in to use the application. The login page returned HTTP 200 when checked on November 25, 2026. This temporary demo URL can change if the tunnel restarts.
 
-[Bitbucket repository](https://bitbucket.org/cs3398-enceladus-f26/allocat) · [Jira board](https://cs3398-enceladus-f26.atlassian.net/jira/software/projects/SCRUM/boards/1) · [Sprint 1 demo branch: main](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/main/)
+**Sprint 1:** September 21–October 2, 2026. **Sprint 2:** October 14–30, 2026. **Sprint 3 (final):** November 9–20, 2026, with phone-verification evidence recorded November 21. Contributions for all five team members are listed by sprint. The team's final demo branch is `dev`.
+
+[Bitbucket repository](https://bitbucket.org/cs3398-enceladus-f26/allocat) · [Jira board](https://cs3398-enceladus-f26.atlassian.net/jira/software/projects/SCRUM/boards/1) · [Final demo branch: dev](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/dev/) · [Sprint 1 demo branch: main](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/main/)
 
 ## Table of Contents
 
@@ -26,6 +28,9 @@ Built by Team Enceladus for **CS3398 Software Engineering, Texas State Universit
 - [Sprint 2 Burn-Up Chart](#sprint-2-burn-up-chart)
 - [Next Steps for Sprint 3](#next-steps-for-sprint-3)
 - [Sprint 2 Waitlist Demo](#sprint-2-waitlist-demo)
+- [Sprint 3 Contributions](#sprint-3-contributions)
+- [Sprint 3 Final Demo](#sprint-3-final-demo)
+- [Final Sprint Closeout](#final-sprint-closeout)
 - [Testing and CI](#testing-and-ci)
 
 ## Our Team
@@ -97,13 +102,15 @@ allocat/
     requirements.lock   Pinned Python dependencies
     Dockerfile
   reservation-service/
-    app/                Booking, history, cancellation, check-in, and no-show worker
-    alembic/            Service-owned reservation and check-in migrations
+    app/                Booking, check-in, offers, notifications, and scheduled worker
+    alembic/            Service-owned booking, offer, and notification migrations
     tests/              Unit, API, migration, and PostgreSQL tests
     integration/        Live service and frontend proxy tests
+    browser/            Browser smoke checks
+    ci/                 Real PostgreSQL and authenticated HTTP verifier
     README.md           Service startup, routing, and verification
   waitlist/
-    app/                Waitlist storage, APIs, account checks, and queue logic
+    app/                Waitlist APIs, queue selection, and offer coordination
     alembic/            Service-owned waitlist migrations
     tests/              Validation, ownership, queue, and concurrency tests
     requirements.lock   Pinned Python dependencies
@@ -111,7 +118,7 @@ allocat/
     .env.example        Standalone service environment template
   frontend/
     src/
-      features/         Authentication, catalog, reservation, check-in, and waitlist UI
+      features/         Authentication, catalog, booking, camera, offers, and notifications
       components/       Shared application shell and components
       lib/              Shared frontend helpers
     package.json        Frontend dependencies and check scripts
@@ -119,16 +126,20 @@ allocat/
   alembic/
     versions/           Database migrations
   specs/                Committed task deliverables and API contracts
-  images/               Sprint review evidence
-  alloCAT-logo.jpg
+  docs/                 Deployment/cutover guides and AI session reports
+  ci/                   Shared database migration checks
+  https/                Optional HTTPS proxy configuration
+  images/               Project logo and sprint review evidence
   alembic.ini
   docker-compose.yml
+  compose.production.yml
+  compose.https.yml
   bitbucket-pipelines.yml
   .env.example
   README.md
 ```
 
-Team-facing design deliverables are committed under `specs/`. AI usage reports are committed under `docs/ai-dev-reports/`; other local working documents under `docs/` are ignored and are not required to run the repository.
+Source code is grouped by service, with tests and migrations beside their owning service. Team-facing contracts and verification records are under `specs/`; deployment/cutover guides and AI reports are under `docs/`; images are under `images/`. Root Compose, migration, and pipeline configuration files coordinate the services. This service-based layout serves the rubric's organization requirement without needing one shared `src/` directory. Local caches and review output are not application source and should not be included in the submission.
 
 ## Setup and Running
 
@@ -749,7 +760,7 @@ The sprint scope stayed at **50 story points**, and completed work reached **50 
 
 ## Next Steps for Sprint 3
 
-These are proposed next steps for team planning; Sprint 3 tickets and ownership have not been assigned yet.
+Historical Sprint 2 planning proposals follow. Actual Sprint 3 assignments and completed deliverables are recorded in [Sprint 3 Contributions](#sprint-3-contributions).
 
 ### Niraj Bhattarai
 
@@ -790,6 +801,245 @@ Use the integrated `dev` code and the [Reservation-service startup instructions]
 3. Have the first waiting student leave, refresh the second student's list, and show the updated position.
 4. Explain that joining records interest; it does not create a reservation or automatically offer the released slot.
 
+## Sprint 3 Contributions
+
+**Sprint dates:** November 9–20, 2026 (America/Chicago). Sprint 3 is the final sprint. The team designates [`dev`](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/dev/) as its final demo branch.
+
+All **23 tasks** below are **Done in Jira** and have task branches and commits integrated into `dev`. **22 have merged Bitbucket pull requests**; SCRUM-110 is the team-testing exception explained below. Links point to the integrated task commits, including commits that combine the task's development history into one commit. Jira titles, assignees, commits, and PR states were checked through MCP on November 25, 2026. SCRUM-110's evidence commit is dated November 21, after the planned sprint end.
+
+### Niraj Bhattarai - Booking Controls and Notifications
+
+> I connected live booking rules and personal booking permissions, added persistent notifications and their interface, and verified booking and offer journeys through the gateway.
+
+#### [SCRUM-93 — Apply live booking rules and consistent feature errors](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-93)
+
+- **Branch:** `SCRUM-93-apply-live-booking-rules-and-co`
+- **Commit:** [1f7ac64 — Apply live booking rules and consistent feature errors](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/1f7ac647c7012ad9653204b381c31dfd3081f61c)
+- **Pull request:** [#40](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/40) — merged into `dev`.
+- **Deliverables:** [frontend/src/api.ts](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/1f7ac647c7012ad9653204b381c31dfd3081f61c/frontend/src/api.ts), [frontend/src/features/reservations/ReservationPage.tsx](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/1f7ac647c7012ad9653204b381c31dfd3081f61c/frontend/src/features/reservations/ReservationPage.tsx), [frontend/src/features/reservations/validation.ts](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/1f7ac647c7012ad9653204b381c31dfd3081f61c/frontend/src/features/reservations/validation.ts).
+- **Key contributions:** Loaded booking rules from the running service instead of relying only on frontend defaults. Preserved structured feature errors so booking and waitlist screens can display field errors and retryable outages consistently.
+
+#### [SCRUM-94 — Allow administrators to manage their own bookings](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-94)
+
+- **Branch:** `SCRUM-94-allow-administrators-to-manage-`
+- **Commit:** [3b772d6 — Allow administrators to manage their own bookings](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/3b772d6dd72d3bf5c4cc66d14e78127bee367897)
+- **Pull request:** [#46](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/46) — merged into `dev`.
+- **Deliverables:** [reservation-service/app/modules/reservations/dependencies.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/3b772d6dd72d3bf5c4cc66d14e78127bee367897/reservation-service/app/modules/reservations/dependencies.py), [frontend/src/features/reservations/MyReservationsPage.test.tsx](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/3b772d6dd72d3bf5c4cc66d14e78127bee367897/frontend/src/features/reservations/MyReservationsPage.test.tsx), [reservation-service/integration/test_personal_reservations_integration.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/3b772d6dd72d3bf5c4cc66d14e78127bee367897/reservation-service/integration/test_personal_reservations_integration.py).
+- **Key contributions:** Enabled administrators to view and cancel their own bookings using the personal reservation flow. Preserved ownership checks and tested both student and administrator behavior with isolated live fixtures.
+
+#### [SCRUM-95 — Store simple in-app notifications and room reminders](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-95)
+
+- **Branch:** `SCRUM-95-store-simple-in-app-notificatio`
+- **Commit:** [7306524 — Store simple in-app notifications and room reminders](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/7306524c4e7a0c17d9a558bb799facf1cbe55008)
+- **Pull request:** [#52](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/52) — merged into `dev`.
+- **Deliverables:** [reservation-service/app/models/notification.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/7306524c4e7a0c17d9a558bb799facf1cbe55008/reservation-service/app/models/notification.py), [reservation-service/app/modules/notifications/processing.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/7306524c4e7a0c17d9a558bb799facf1cbe55008/reservation-service/app/modules/notifications/processing.py), [reservation-service/app/modules/notifications/reminders.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/7306524c4e7a0c17d9a558bb799facf1cbe55008/reservation-service/app/modules/notifications/reminders.py).
+- **Key contributions:** Added persistent owner-only notifications, unread/read updates, booking confirmations, offer notices, and room reminders. Scheduled retry-safe processing in the existing worker and suppressed stale notices and duplicate deliveries.
+
+#### [SCRUM-96 — Show notifications using the existing interface](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-96)
+
+- **Branch:** `SCRUM-96-show-notifications-using-the-ex`
+- **Commit:** [0da8ea6 — Show notifications using the existing interface](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/0da8ea639271520c261bb0c13b5c548a8592dfb6)
+- **Pull request:** [#55](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/55) — merged into `dev`.
+- **Deliverables:** [frontend/src/features/notifications/NotificationsPage.tsx](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/0da8ea639271520c261bb0c13b5c548a8592dfb6/frontend/src/features/notifications/NotificationsPage.tsx), [frontend/src/features/offers/OfferDetailsPage.tsx](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/0da8ea639271520c261bb0c13b5c548a8592dfb6/frontend/src/features/offers/OfferDetailsPage.tsx), [reservation-service/app/modules/reservations/offer_details.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/0da8ea639271520c261bb0c13b5c548a8592dfb6/reservation-service/app/modules/reservations/offer_details.py).
+- **Key contributions:** Connected notification lists, popups, unread indicators, mark-read controls, and optional browser alerts to the APIs. Added links to current owned bookings and offers, owner-only offer details, and recovery from refresh failures.
+
+#### [SCRUM-97 — Verify personal booking fixes and notification journeys](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-97)
+
+- **Branch:** `SCRUM-97-verify-personal-booking-fixes-a`
+- **Commit:** [152deb6 — Verify personal booking fixes and notification journeys](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/152deb600c53390d89c7c13794899a865a66bff3)
+- **Pull request:** [#59](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/59) — merged into `dev`.
+- **Deliverables:** [reservation-service/integration/test_personal_booking_gateway.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/152deb600c53390d89c7c13794899a865a66bff3/reservation-service/integration/test_personal_booking_gateway.py), [reservation-service/integration/test_offer_journeys_gateway.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/152deb600c53390d89c7c13794899a865a66bff3/reservation-service/integration/test_offer_journeys_gateway.py), [reservation-service/integration/verify_gateway_outage.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/152deb600c53390d89c7c13794899a865a66bff3/reservation-service/integration/verify_gateway_outage.py).
+- **Key contributions:** Added checks through the real gateway for personal booking permissions, notifications, duplicate-safe retries, session expiry, and dependency outages. Exercised offer acceptance, decline, and natural expiry with the real worker and added frontend regressions.
+
+### Bidhan Paudel - Data Cutover and Deployment Packaging
+
+> I inventoried legacy bookings, implemented a safe import tool, packaged the application behind a gateway, and coordinated migrations, retained-data checks, and release procedures.
+
+#### [SCRUM-102 — Inspect existing records and define the safe cutover](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-102)
+
+- **Branch:** `SCRUM-102-inspect-existing-records-and-d`
+- **Commit:** [0be0ac6 — Inspect existing records and define the safe cutover](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/0be0ac65e0be632f8406e1d2d8bf84bcc60ff336)
+- **Pull request:** [#39](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/39) — merged into `dev`.
+- **Deliverables:** [docs/scrum-102-local-inventory.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/0be0ac65e0be632f8406e1d2d8bf84bcc60ff336/docs/scrum-102-local-inventory.md), [docs/scrum-102-cutover-plan.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/0be0ac65e0be632f8406e1d2d8bf84bcc60ff336/docs/scrum-102-cutover-plan.md).
+- **Key contributions:** Inventoried legacy booking records and defined a paused-write cutover with paired database backups, compatibility checks, import ordering, verification, and rollback. Documented conflicts requiring a decision before any import.
+
+#### [SCRUM-103 — Migrate legacy bookings and verify retained records](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-103)
+
+- **Branch:** `SCRUM-103-migrate-legacy-bookings-and-ve`
+- **Commit:** [c296bdc — Migrate legacy bookings and verify retained records](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/c296bdc38d3a7d2448d529070dfe38f2ae6d2832)
+- **Pull request:** [#42](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/42) — merged into `dev`.
+- **Deliverables:** [reservation-service/app/legacy_booking_command.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/c296bdc38d3a7d2448d529070dfe38f2ae6d2832/reservation-service/app/legacy_booking_command.py), [reservation-service/app/legacy_booking_copy.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/c296bdc38d3a7d2448d529070dfe38f2ae6d2832/reservation-service/app/legacy_booking_copy.py), [docs/scrum-103-import-runbook.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/c296bdc38d3a7d2448d529070dfe38f2ae6d2832/docs/scrum-103-import-runbook.md).
+- **Key contributions:** Implemented a guarded legacy-booking import that preserves identifiers, timestamps, history, and allocation links. Added atomic copying, conflict detection, sequence advancement, repeat-run verification, and tests; providing the tool does not establish that hosted legacy data was imported.
+
+#### [SCRUM-104 — Package the existing stack for public serving](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-104)
+
+- **Branch:** `SCRUM-104-package-the-existing-stack-for`
+- **Commit:** [55a10c7 — Package the existing stack for public serving](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/55a10c7e83ae498af724e1ea7000cd4da4f7affb)
+- **Pull request:** [#49](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/49) — merged into `dev`.
+- **Deliverables:** [compose.production.yml](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/55a10c7e83ae498af724e1ea7000cd4da4f7affb/compose.production.yml), [frontend/nginx.conf](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/55a10c7e83ae498af724e1ea7000cd4da4f7affb/frontend/nginx.conf), [docs/SCRUM-104-deployment-guide.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/55a10c7e83ae498af724e1ea7000cd4da4f7affb/docs/SCRUM-104-deployment-guide.md).
+- **Key contributions:** Packaged the frontend build behind a gateway with application-route fallback and same-origin API routing. Kept APIs, worker, and both databases private, added migration jobs and restart policies, and prepared optional HTTPS ingress.
+
+#### [SCRUM-105 — Coordinate migrations, routing, and release checks](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-105)
+
+- **Branch:** `SCRUM-105-coordinate-migrations-routing-`
+- **Commit:** [cc2c1be — Coordinate migrations, routing, and release checks](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/cc2c1bea47e3650fee8912f446bd9202b2d8eba3)
+- **Pull request:** [#50](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/50) — merged into `dev`.
+- **Deliverables:** [ci/check_shared_migration_heads.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/cc2c1bea47e3650fee8912f446bd9202b2d8eba3/ci/check_shared_migration_heads.py), [backend/tests/test_shared_migration_retention.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/cc2c1bea47e3650fee8912f446bd9202b2d8eba3/backend/tests/test_shared_migration_retention.py), [docs/SCRUM-104-deployment-guide.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/cc2c1bea47e3650fee8912f446bd9202b2d8eba3/docs/SCRUM-104-deployment-guide.md).
+- **Key contributions:** Coordinated Backend and Waitlist migration histories on their shared database and Reservation migrations on its separate database. Added retained-data and gateway checks, adapted CI, and documented backup, update, and rollback procedures.
+
+### Kritagya Shrestha - Protected Offers and Reallocation
+
+> I implemented queue selection, protected offers, claims, expiry and decline handling, and the frontend controls for responding to offers.
+
+#### [SCRUM-86 — Add authenticated queue selection and acknowledgment operations](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-86)
+
+- **Branch:** `SCRUM-86-add-authenticated-queue-selecti`
+- **Commit:** [0423656 — Add authenticated queue selection and acknowledgment operations](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/0423656a6bb62e47b8a22edf8dbd493bc5ac3626)
+- **Pull request:** [#41](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/41) — merged into `dev`.
+- **Deliverables:** [waitlist/app/internal_service.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/0423656a6bb62e47b8a22edf8dbd493bc5ac3626/waitlist/app/internal_service.py), [waitlist/app/internal_router.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/0423656a6bb62e47b8a22edf8dbd493bc5ac3626/waitlist/app/internal_router.py), [specs/scrum-86-waitlist-internal-operations.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/0423656a6bb62e47b8a22edf8dbd493bc5ac3626/specs/scrum-86-waitlist-internal-operations.md).
+- **Key contributions:** Added service-authenticated selection and acknowledgment for an exact resource/time queue. Preserved join-time ordering, stable operation IDs, and safe retries when a student leaves during selection.
+
+#### [SCRUM-87 — Create protected offers and recover interrupted queue processing](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-87)
+
+- **Branch:** `SCRUM-87-create-protected-offers-and-rec`
+- **Commit:** [5a791ed — Create protected offers and recover interrupted queue processing](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/5a791ed1e99e176d604f80e672dd1f3cf5f6ac35)
+- **Pull request:** [#47](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/47) — merged into `dev`.
+- **Deliverables:** [reservation-service/app/modules/reservations/queue_processing.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/5a791ed1e99e176d604f80e672dd1f3cf5f6ac35/reservation-service/app/modules/reservations/queue_processing.py), [reservation-service/app/models/offer.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/5a791ed1e99e176d604f80e672dd1f3cf5f6ac35/reservation-service/app/models/offer.py), [specs/scrum-87-protected-offers.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/5a791ed1e99e176d604f80e672dd1f3cf5f6ac35/specs/scrum-87-protected-offers.md).
+- **Key contributions:** Recorded durable queue-processing work when cancellation or no-show releases capacity. Protected the slot during selection, checked recipient eligibility, and recovered interrupted processing without creating duplicate offers.
+
+#### [SCRUM-88 — Implement atomic offer claims and remaining-time reservations](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-88)
+
+- **Branch:** `SCRUM-88-implement-atomic-offer-claims-a`
+- **Commit:** [75f7dd6 — Implement atomic offer claims and remaining-time reservations](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/75f7dd6c17d2f57fc4838db5aa7f8f5ba713c8dd)
+- **Pull request:** [#48](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/48) — merged into `dev`.
+- **Deliverables:** [reservation-service/app/modules/reservations/offer_claims.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/75f7dd6c17d2f57fc4838db5aa7f8f5ba713c8dd/reservation-service/app/modules/reservations/offer_claims.py), [reservation-service/app/modules/reservations/offer_leave.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/75f7dd6c17d2f57fc4838db5aa7f8f5ba713c8dd/reservation-service/app/modules/reservations/offer_leave.py), [specs/scrum-88-claim-leave-coordination.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/75f7dd6c17d2f57fc4838db5aa7f8f5ba713c8dd/specs/scrum-88-claim-leave-coordination.md).
+- **Key contributions:** Implemented owner-only claims for unexpired offers, converting protected capacity into a reservation in one transaction. Coordinated claims with waitlist leaving and retried cross-service delivery without duplicating accepted bookings.
+
+#### [SCRUM-89 — Expire and decline offers without releasing accepted bookings](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-89)
+
+- **Branch:** `SCRUM-89-expire-and-decline-offers-witho`
+- **Commit:** [243667c — Expire and decline offers without releasing accepted bookings](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/243667cb59524b0191dfeaebb7e620cbca67666a)
+- **Pull request:** [#54](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/54) — merged into `dev`.
+- **Deliverables:** [reservation-service/app/modules/reservations/offer_closure.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/243667cb59524b0191dfeaebb7e620cbca67666a/reservation-service/app/modules/reservations/offer_closure.py), [reservation-service/app/modules/reservations/offer_cleanup.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/243667cb59524b0191dfeaebb7e620cbca67666a/reservation-service/app/modules/reservations/offer_cleanup.py), [specs/scrum-89-offer-closure.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/243667cb59524b0191dfeaebb7e620cbca67666a/specs/scrum-89-offer-closure.md).
+- **Key contributions:** Added decline, expiry cleanup, queue continuation, and retryable terminal-state delivery. Repeated or delayed cleanup preserves an accepted booking and its allocation; retained-offer checks identify unsafe rollout states.
+
+#### [SCRUM-90 — Add offer actions and verify reallocation end to end](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-90)
+
+- **Branch:** `SCRUM-90-add-offer-actions-and-verify-re`
+- **Commit:** [301d942 — Add offer actions and verify reallocation end to end](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/301d9420d37867f95e327d8c98df59e7163783c9)
+- **Pull request:** [#56](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/56) — merged into `dev`.
+- **Deliverables:** [frontend/src/features/waitlists/MyWaitlistsPage.tsx](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/301d9420d37867f95e327d8c98df59e7163783c9/frontend/src/features/waitlists/MyWaitlistsPage.tsx), [frontend/src/features/waitlists/WaitlistOfferSession.tsx](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/301d9420d37867f95e327d8c98df59e7163783c9/frontend/src/features/waitlists/WaitlistOfferSession.tsx), [reservation-service/tests/test_offer_reads.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/301d9420d37867f95e327d8c98df59e7163783c9/reservation-service/tests/test_offer_reads.py).
+- **Key contributions:** Exposed the student's pending offers and added accept/decline controls in My Waitlists. Added expiry and stale-response handling, refreshed resolved entries, and tested offer reads and frontend actions.
+
+### Puspa Raj Bhattarai - Camera Check-In and Public Demo
+
+> I researched hosting, added guided room check-in and camera scanning, prepared and documented the HTTPS demo, and recorded the real-phone verification performed with the team.
+
+#### [SCRUM-106 — Validate a genuinely free public hosting route](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-106)
+
+- **Branch:** `SCRUM-106-validate-a-genuinely-free-publ`
+- **Commit:** [811debf — Validate a genuinely free public hosting route](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/811debfbd2bffe151fd53c4e64415fdb7e41e462)
+- **Pull request:** [#43](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/43) — merged into `dev`.
+- **Deliverables:** [specs/scrum-106-hosting-requirements.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/811debfbd2bffe151fd53c4e64415fdb7e41e462/specs/scrum-106-hosting-requirements.md), [specs/scrum-106-hosting-comparison.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/811debfbd2bffe151fd53c4e64415fdb7e41e462/specs/scrum-106-hosting-comparison.md), [specs/scrum-106-hosting-decision.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/811debfbd2bffe151fd53c4e64415fdb7e41e462/specs/scrum-106-hosting-decision.md).
+- **Key contributions:** Compared hosting options against the full stack's worker, database, persistence, HTTPS, and browser requirements. Recorded account, capacity, billing, and real-device checks rather than treating advertised free allowances as a verified deployment. The initial decision selected no host; SCRUM-109 records the later demo arrangement.
+
+#### [SCRUM-107 — Start room check-in from My Reservations](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-107)
+
+- **Branch:** `SCRUM-107-start-room-check-in-from-my-re`
+- **Commit:** [f41fd91 — Start room check-in from My Reservations](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/f41fd91ea8d2daf740fc1b01d37603130317661f)
+- **Pull request:** [#45](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/45) — merged into `dev`.
+- **Deliverables:** [frontend/src/features/reservations/ReservationCard.tsx](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/f41fd91ea8d2daf740fc1b01d37603130317661f/frontend/src/features/reservations/ReservationCard.tsx), [frontend/src/features/resources/DownloadRoomQr.tsx](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/f41fd91ea8d2daf740fc1b01d37603130317661f/frontend/src/features/resources/DownloadRoomQr.tsx), [reservation-service/tests/test_room_qr_api.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/f41fd91ea8d2daf740fc1b01d37603130317661f/reservation-service/tests/test_room_qr_api.py).
+- **Key contributions:** Added guided room check-in from My Reservations with the owned booking, room, time, and stored deadline. Added administrator download of printable room QR codes and tests for eligibility, stored deadlines, and authenticated SVG responses.
+
+#### [SCRUM-108 — Scan room QR codes with the device camera](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-108)
+
+- **Branch:** `SCRUM-108-scan-room-qr-codes-with-the-de`
+- **Commit:** [892bc9b — Scan room QR codes with the device camera](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/892bc9b6d592268d631078370ee978455c3af16f)
+- **Pull request:** [#51](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/51) — merged into `dev`.
+- **Deliverables:** [frontend/src/features/reservations/CameraScanner.tsx](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/892bc9b6d592268d631078370ee978455c3af16f/frontend/src/features/reservations/CameraScanner.tsx), [frontend/src/features/reservations/CheckInPage.scanner.test.tsx](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/892bc9b6d592268d631078370ee978455c3af16f/frontend/src/features/reservations/CheckInPage.scanner.test.tsx), [frontend/src/features/reservations/CheckInPage.tsx](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/892bc9b6d592268d631078370ee978455c3af16f/frontend/src/features/reservations/CheckInPage.tsx).
+- **Key contributions:** Integrated local QR decoding from the device camera with an explicit camera-start action. Scanning fills the field and waits for confirmation; wrong-room codes, permission denial, manual fallback, duplicate submissions, and camera-track cleanup have focused test coverage.
+
+#### [SCRUM-109 — Publish the prepared application over HTTPS](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-109)
+
+- **Branch:** `SCRUM-109-publish-the-prepared-applicati`
+- **Commit:** [780d43d — Publish the prepared application over HTTPS](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/780d43d66409c633e928be1768c539c11e582467)
+- **Pull request:** [#58](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/58) — merged into `dev`.
+- **Deliverables:** [docs/SCRUM-109-demo-deployment.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/780d43d66409c633e928be1768c539c11e582467/docs/SCRUM-109-demo-deployment.md), [docs/ai-dev-reports/SCRUM-109-curiosity-report-2026-11-20.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/780d43d66409c633e928be1768c539c11e582467/docs/ai-dev-reports/SCRUM-109-curiosity-report-2026-11-20.md).
+- **Key contributions:** Versioned the demo deployment configuration and recorded public HTTPS, API routing, reboot persistence, backup/restore, and local upgrade/rollback evidence. Documented the accepted temporary tunnel, URL recovery, and phone login. The VM uses trial funding; a permanent free hosting route was not established.
+
+#### [SCRUM-110 — Verify camera check-in on the deployed application](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-110)
+
+- **Branch:** `SCRUM-110-verify-camera-check-in-on-the-`
+- **Commit:** [45c5780 — Verify camera check-in on the deployed application](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/45c578007da0835743ba315c5e55dcc7c496e1b9)
+- **Pull request exception:** No PR. This was a personal phone test performed together by the team during a meeting, rather than an application-code change. The team decided a separate PR was unnecessary and integrated the verification record into `dev`. It remains attributed to Puspa, the Jira assignee and evidence author; team participation is not counted as additional individual implementation tasks.
+- **Deliverables:** [specs/scrum-110-verification.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/45c578007da0835743ba315c5e55dcc7c496e1b9/specs/scrum-110-verification.md), [docs/ai-dev-reports/SCRUM-110-curiosity-report-2026-11-21.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/45c578007da0835743ba315c5e55dcc7c496e1b9/docs/ai-dev-reports/SCRUM-110-curiosity-report-2026-11-21.md).
+- **Key contributions:** Recorded the team meeting's real-phone testing: guided entry, camera scan and explicit confirmation, wrong-room feedback, manual fallback, camera cleanup, repeat success, and refreshed status. Corroborated reported phone behavior with public API, database, and worker-driven availability checks; documented unverified deadline and concurrent-tap cases.
+
+### Abinash Ghimire - Service Authentication and Reservation Safety
+
+> I secured background service APIs, enforced the shared reservation cap, connected scheduled completion and Waitlist coordination, and verified concurrency and failure recovery.
+
+#### [SCRUM-98 — Authenticate the minimal background service APIs](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-98)
+
+- **Branch:** `SCRUM-98-Authenticate-the-minimal-background-service`
+- **Commit:** [0066c98 — Authenticate the minimal background service APIs](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/0066c9863a9219fcb4ad09ac2fb61044b8d88a72)
+- **Pull request:** [#38](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/38) — merged into `dev`.
+- **Deliverables:** [backend/app/modules/internal/router.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/0066c9863a9219fcb4ad09ac2fb61044b8d88a72/backend/app/modules/internal/router.py), [waitlist/app/internal_auth.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/0066c9863a9219fcb4ad09ac2fb61044b8d88a72/waitlist/app/internal_auth.py), [specs/scrum-98-internal-service-contract.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/0066c9863a9219fcb4ad09ac2fb61044b8d88a72/specs/scrum-98-internal-service-contract.md).
+- **Key contributions:** Added restricted account/resource reads and authenticated background communication between services. Separated service credentials from human login tokens, validated configuration, and tested unauthorized callers and live HTTP integration.
+
+#### [SCRUM-99 — Enforce the shared two-reservation account limit](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-99)
+
+- **Branch:** `SCRUM-99-Enforce-the-shared-two-reservation-account-limit`
+- **Commit:** [26c8bef — Enforce the shared two-reservation account limit](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/26c8bef8d18bc3608912c5b3cf860715424d2a73)
+- **Pull request:** [#44](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/44) — merged into `dev`.
+- **Deliverables:** [reservation-service/app/modules/reservations/account_limit.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/26c8bef8d18bc3608912c5b3cf860715424d2a73/reservation-service/app/modules/reservations/account_limit.py), [reservation-service/tests/test_account_limit.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/26c8bef8d18bc3608912c5b3cf860715424d2a73/reservation-service/tests/test_account_limit.py), [specs/scrum-99-account-reservation-limit.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/26c8bef8d18bc3608912c5b3cf860715424d2a73/specs/scrum-99-account-reservation-limit.md).
+- **Key contributions:** Enforced the shared limit of two ongoing or upcoming reservations for direct bookings and offer claims. Serialized competing operations for one account and exposed the limit through booking rules, with live concurrency tests.
+
+#### [SCRUM-100 — Complete scheduled reservations safely](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-100)
+
+- **Branch:** `SCRUM-100-complete-scheduled-reservation`
+- **Commit:** [b40660b — Complete scheduled reservations safely](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/b40660b2e4128f43bdba8c847895d211ea773243)
+- **Pull request:** [#53](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/53) — merged into `dev`.
+- **Deliverables:** [reservation-service/app/modules/reservations/completion.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/b40660b2e4128f43bdba8c847895d211ea773243/reservation-service/app/modules/reservations/completion.py), [waitlist/app/claim_service.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/b40660b2e4128f43bdba8c847895d211ea773243/waitlist/app/claim_service.py), [specs/scrum-100-scheduled-completion-and-waitlist-claims.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/b40660b2e4128f43bdba8c847895d211ea773243/specs/scrum-100-scheduled-completion-and-waitlist-claims.md).
+- **Key contributions:** Added safe scheduled completion and connected Waitlist claim, leave, and offer-closure receivers. Preserved accepted reservations during retries and service interruptions, with cross-service recovery tests and worker integration.
+
+#### [SCRUM-101 — Verify reservation rules and service failure handling](https://cs3398-enceladus-f26.atlassian.net/browse/SCRUM-101)
+
+- **Branch:** `SCRUM-101-Verify-reservation-rules-and-service-failure-handling`
+- **Commit:** [5f2e270 — Verify reservation rules and service failure handling](https://bitbucket.org/cs3398-enceladus-f26/allocat/commits/5f2e2705bf3d2dc8aa7b513bcfcfaf4749190b14)
+- **Pull request:** [#57](https://bitbucket.org/cs3398-enceladus-f26/allocat/pull-requests/57) — merged into `dev`.
+- **Deliverables:** [reservation-service/tests/test_reservation_rules_live.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/5f2e2705bf3d2dc8aa7b513bcfcfaf4749190b14/reservation-service/tests/test_reservation_rules_live.py), [reservation-service/ci/verify.py](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/5f2e2705bf3d2dc8aa7b513bcfcfaf4749190b14/reservation-service/ci/verify.py), [specs/scrum-101-verification.md](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/5f2e2705bf3d2dc8aa7b513bcfcfaf4749190b14/specs/scrum-101-verification.md).
+- **Key contributions:** Verified reservation caps, authenticated service calls, concurrent requests, and recovery from dependency failures using real service processes and PostgreSQL. Updated the CI verifier timeout and recorded a full post-rebase run with zero skips.
+
+### Testing and Integration
+
+The [SCRUM-101 post-rebase verification](specs/scrum-101-verification.md#post-rebase-verification--november-20-2026) records **725 Reservation, 581 Backend, and 524 Waitlist tests**, plus **9 authenticated HTTP smoke checks**: **1,839 passing checks with zero skips**. These are recorded task-branch results, not a new run against the final demo commit. [SCRUM-97's report](docs/ai-dev-reports/SCRUM-97-curiosity-report-2026-11-20.md) separately records real gateway booking, notification, outage, and offer journeys; its focused runs are not added to that total.
+
+The [SCRUM-109 PR review record](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/780d43d66409c633e928be1768c539c11e582467/docs/SCRUM-109-demo-deployment.md#pr-58-review-follow-up) records **746 Reservation tests passed**, frontend lint/typecheck/build passed, and **471 frontend tests passed with one SVG Blob assertion failure**, also reproduced on the review's merge base. It records no successful hosted Bitbucket Pipeline run for that PR. These results do not establish that every check passes on final `dev`.
+
+The [SCRUM-110 deployed verification](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/45c578007da0835743ba315c5e55dcc7c496e1b9/specs/scrum-110-verification.md) records an iPhone 14 Pro Max test over Wi-Fi, with user-reported camera behavior corroborated by API responses, one stored check-in row on repeated success, and both catalog endpoints becoming available after worker-driven no-show release. Exact deadline rejection and overlapping rapid taps were not verified on the phone.
+
+## Sprint 3 Final Demo
+
+**[Open the Live Demo](https://suggestions-investigate-opinion-sufficient.trycloudflare.com/login)** in a browser; no local setup is required. Register or sign in to explore the hosted application. The login page was reachable on November 25, 2026; the integrated feature demonstration below uses `dev`.
+
+Use the final [`dev` source](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/dev/) for the integrated demonstration. The [deployment record](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/780d43d66409c633e928be1768c539c11e582467/docs/SCRUM-109-demo-deployment.md) and [phone verification](https://bitbucket.org/cs3398-enceladus-f26/allocat/src/45c578007da0835743ba315c5e55dcc7c496e1b9/specs/scrum-110-verification.md) describe a public application deployed from **`892bc9b`**, an earlier revision than final `dev`. The phone results therefore do not verify later notifications and offer changes on the public deployment. The exact frontend build provenance was not established.
+
+The last recorded HTTPS access used a temporary Cloudflare Quick Tunnel. Its URL can change on restart; obtain the current URL using the deployment record's recovery procedure before presenting. The recorded demo uses a trial-funded VM and does not establish permanent free hosting or current uptime.
+
+1. Sign in, browse rooms/equipment, and reserve an available future slot. Show the booking in My Reservations and demonstrate overlap rejection with another account.
+2. On an eligible room booking, open **Check in** from My Reservations. Scan the matching administrator-downloaded room QR, show that scanning only fills the field, then press **Check in** and refresh the reservation status.
+3. On integrated `dev`, have another student join the exact booked resource/time queue. Cancel the original booking and show the worker-created offer, notification, and accept/decline action. Show that accepting creates one reservation and that retrying does not duplicate it.
+4. Demonstrate the shared two-reservation cap and owner-only history. Use the linked automated and recorded live evidence for timing, concurrency, and failure-recovery cases that cannot be shown within presentation time.
+
+## Final Sprint Closeout
+
+**Sprint 3 is the last sprint; no Sprint 4 or next-sprint work is planned.** The earlier “Next Steps for Sprint 2” and “Next Steps for Sprint 3” sections are historical planning records, not new commitments.
+
+Remaining release limitations are recorded rather than presented as completed work: the known frontend SVG test failure, final combined checks and hosted Pipeline evidence, the older public deployment revision, temporary hosting, and the narrower phone cases listed above. The legacy-import implementation does not imply that old demo bookings were imported into the hosted databases.
+
+Jira still lists parent stories **SCRUM-85, SCRUM-91, SCRUM-92, SCRUM-111, and SCRUM-112** as **To Do** despite their completed child tasks. The README reports the child tasks individually and does not treat those parent stories as closed. The final team retrospective is a separate submission using the instructor's template, with each member's own reflection and measurable improvement statement.
+
 ## Testing and CI
 
 Run these checks from the repository root with the local environment configured:
@@ -813,4 +1063,4 @@ docker compose run --rm backend sh -c 'MIGRATION_TEST_DATABASE_URL="$DATABASE_UR
 
 These tests create and clean up temporary schemas. Without `MIGRATION_TEST_DATABASE_URL`, database-dependent tests are skipped; a unit-only pass does not verify the overlap constraint.
 
-[Bitbucket Pipelines](bitbucket-pipelines.yml) defines frontend lint/typecheck/tests/build, backend Ruff/Pytest, and a PostgreSQL migration/integration step. The current pipeline does not measure or enforce a coverage percentage. Check the pipeline result for the exact demo commit before presenting.
+[Bitbucket Pipelines](bitbucket-pipelines.yml) defines frontend lint/typecheck/tests/build, Backend and Waitlist lint/tests, the Reservation PostgreSQL suite and authenticated HTTP smoke checks, and shared-database migration/integration checks. See the [Reservation verification commands](reservation-service/README.md#repeatable-verification) for its isolated Compose test stack and CI verifier. The pipeline does not enforce a coverage percentage; committed configuration alone does not prove a hosted run passed. The Sprint 3 results and remaining verification limits are recorded above.
